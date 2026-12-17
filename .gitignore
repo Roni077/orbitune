@@ -1,0 +1,61 @@
+# Project documentation (kept local per repo policy)
+docs/
+
+# Local AndroidPE IDE metadata & temporary logs
+.androidpe/
+build_log*.txt
+
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ / Android Studio / VS Code
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# Flutter / Dart / Pub
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+/build/
+/coverage/
+/dist/
+
+# Symbolication & Obfuscation maps
+app.*.symbols
+app.*.map.json
+
+# Android local configuration, caches & build artifacts
+/android/local.properties
+/android/.gradle/
+/android/.kotlin/
+/android/app/debug/
+/android/app/profile/
+/android/app/release/
+/android/captures/
+/android/.cxx/
+/android/.externalNativeBuild/
+
+# Android signing secrets & keys
+*.jks
+*.keystore
+**/key.properties
+keystore_base64.txt

@@ -1,0 +1,622 @@
+{
+  "@@locale": "en",
+  "appTitle": "Orbitune",
+  "@appTitle": {
+    "description": "Application display title"
+  },
+  "appTagline": "Free, open-source, zero-tracker music.",
+  "navHome": "Home",
+  "navExplore": "Explore",
+  "navSearch": "Search",
+  "navLibrary": "Library",
+  "navMenuSemantic": "Open navigation menu",
+  "drawerAudioSources": "Audio & Library",
+  "drawerRadio": "Internet Radio",
+  "drawerLocalMusic": "Local Music",
+  "drawerDownloads": "Downloads",
+  "drawerFavorites": "Favorites",
+  "drawerHistory": "Listening History",
+  "drawerAudioAndApp": "Audio & App",
+  "drawerEqualizer": "Equalizer",
+  "drawerSettings": "Settings",
+  "drawerAbout": "About Orbitune",
+  "drawerLicenses": "Open-Source Licenses",
+  "splashLoading": "Preparing your listening space…",
+  "onboardingSkip": "Skip",
+  "onboardingNext": "Next",
+  "onboardingGetStarted": "Get Started",
+  "onboardingAllowPermissions": "Grant Audio & Notification Access",
+  "onboardingPermissionsGranted": "Permissions enabled",
+  "onboardingTitle1": "Stream & Listen Without Limits",
+  "onboardingBody1": "Discover trending tracks, explore charts and moods, or play your local audio files — completely free, open-source, and with zero accounts or API keys.",
+  "onboardingTitle2": "Engineered for Sound & Background Play",
+  "onboardingBody2": "Gapless transitions, crossfade mixing, synced lyrics, internet radio, and hardware-accelerated EQ built directly into Android media controls.",
+  "onboardingTitle3": "Private by Design, Yours Forever",
+  "onboardingBody3": "Your playlists, play counts, and backups stay on your device in SQLite. Export or restore portable JSON backups anytime.",
+  "phasePendingTitle": "{screenName}",
+  "@phasePendingTitle": {
+    "placeholders": {
+      "screenName": {
+        "type": "String"
+      }
+    }
+  },
+  "phasePendingSubtitle": "Ready in {phaseLabel}. Navigation, theme tokens, and adaptive layout are wired.",
+  "@phasePendingSubtitle": {
+    "placeholders": {
+      "phaseLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "phasePendingAction": "Open Settings",
+  "settingsTitle": "Settings",
+  "settingsSectionAppearance": "Appearance",
+  "settingsThemeMode": "Theme mode",
+  "settingsThemeSystem": "System",
+  "settingsThemeLight": "Light",
+  "settingsThemeDark": "Dark (Obsidian)",
+  "settingsThemeAmoled": "AMOLED Black",
+  "settingsDynamicColor": "Dynamic color",
+  "settingsDynamicColorSubtitle": "Adapt colors to your Android 12+ wallpaper",
+  "settingsLanguage": "Language",
+  "settingsLanguageSystem": "System default",
+  "settingsLanguageEn": "English",
+  "settingsLanguageEs": "Español",
+  "settingsSectionPlayback": "Playback & Audio",
+  "settingsAudioQuality": "Streaming audio quality",
+  "settingsQualityLow": "Low (Data Saver)",
+  "settingsQualityMedium": "Medium",
+  "settingsQualityHigh": "High",
+  "settingsQualityLossless": "Best / Lossless",
+  "settingsGapless": "Gapless playback",
+  "settingsGaplessSubtitle": "Play consecutive tracks without silence",
+  "settingsCrossfade": "Crossfade duration",
+  "settingsCrossfadeValue": "{seconds, plural, =0{Off (Gapless)} one{1 second} other{{seconds} seconds}}",
+  "@settingsCrossfadeValue": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsVolumeNormalization": "Volume normalization",
+  "settingsVolumeNormalizationSubtitle": "Balance loudness across tracks and ReplayGain tags",
+  "settingsEqualizerLink": "Equalizer & sound effects",
+  "settingsEqualizerSubtitle": "Multi-band EQ, bass boost, virtualizer, and custom profiles",
+  "settingsSectionStreaming": "Streaming & Downloads",
+  "settingsNetworkMode": "Streaming network mode",
+  "settingsNetworkAll": "Wi-Fi & Mobile data",
+  "settingsNetworkWifiOnly": "Wi-Fi only",
+  "settingsNetworkDataSaver": "Data-saving mode",
+  "settingsBufferProfile": "Buffer size profile",
+  "settingsBufferLow": "Low latency",
+  "settingsBufferBalanced": "Balanced",
+  "settingsBufferHigh": "High stability",
+  "settingsDownloadWifiOnly": "Download on Wi-Fi only",
+  "settingsDownloadWifiOnlySubtitle": "Pause authorized downloads on metered connections",
+  "settingsDownloadLocation": "Download location",
+  "settingsDownloadLocationDefault": "App music folder (default)",
+  "settingsNotifications": "Playback notifications",
+  "settingsNotificationsSubtitle": "Show media controls on lock screen and shade",
+  "settingsBackgroundPlay": "Background playback",
+  "settingsBackgroundPlaySubtitle": "Keep playing when the screen turns off or app minimizes",
+  "settingsSectionData": "Data, Cache & Backup",
+  "settingsExportBackup": "Export JSON backup",
+  "settingsExportBackupSubtitle": "Save playlists, favorites, history, and settings",
+  "settingsImportBackup": "Restore JSON backup",
+  "settingsImportBackupSubtitle": "Import an Orbitune backup file",
+  "settingsClearPlaybackHistory": "Clear playback history",
+  "settingsClearPlaybackHistorySubtitle": "Remove played track logs and reset play counts",
+  "settingsClearSearchHistory": "Clear search history",
+  "settingsClearSearchHistorySubtitle": "Delete saved recent search queries",
+  "settingsClearCache": "Clear cache",
+  "settingsClearCacheSubtitle": "Free cached artwork and temporary stream metadata",
+  "settingsResetSettings": "Reset application settings",
+  "settingsResetSettingsSubtitle": "Restore all preferences to factory defaults",
+  "settingsSectionAbout": "About & Legal",
+  "settingsVersion": "Version {version} ({buildNumber})",
+  "@settingsVersion": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      },
+      "buildNumber": {
+        "type": "String"
+      }
+    }
+  },
+  "dialogCancel": "Cancel",
+  "dialogConfirm": "Confirm",
+  "dialogClearPlaybackTitle": "Clear playback history?",
+  "dialogClearPlaybackBody": "This deletes all listening history entries and resets play counts in your local database.",
+  "dialogClearSearchTitle": "Clear search history?",
+  "dialogClearSearchBody": "All recent search queries stored locally will be deleted.",
+  "dialogResetTitle": "Reset application settings?",
+  "dialogResetBody": "All theme, audio, streaming, and language preferences will return to defaults.",
+  "feedbackPlaybackCleared": "Playback history cleared.",
+  "feedbackSearchCleared": "Search history cleared.",
+  "feedbackCacheCleared": "Image and temporary caches cleared.",
+  "feedbackSettingsReset": "Application settings restored to defaults.",
+  "feedbackBackupExported": "Backup ready ({count} bytes).",
+  "@feedbackBackupExported": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "feedbackBackupRestored": "Backup restored successfully.",
+  "aboutTitle": "About Orbitune",
+  "aboutOpenSourceTitle": "100% Free & Open Source (GPL-3.0)",
+  "aboutOpenSourceBody": "Orbitune contains no ads, no subscriptions, no user accounts, no proprietary backend, no Firebase, and no hidden API keys.",
+  "aboutTechStackTitle": "Architecture & Craft",
+  "aboutTechStackBody": "Built with Flutter, Dart, Riverpod, Clean Architecture + MVVM, SQLite local persistence, and Material 3 Expressive design.",
+  "aboutLicensesButton": "View Open-Source Licenses",
+  "licensesTitle": "Open-Source Licenses",
+  "licensesSearchHint": "Filter packages or licenses…",
+  "licensesEmpty": "No matching license entries found.",
+  "licensesHeaderNotice": "Orbitune is licensed under GPL-3.0. Bundled fonts (Space Grotesk & Inter) are licensed under SIL OFL 1.1.",
+  "errorRetry": "Retry",
+  "screenNowPlaying": "Now Playing",
+  "screenQueue": "Queue",
+  "screenSongDetails": "Song Details",
+  "screenArtistDetails": "Artist Details",
+  "screenAlbumDetails": "Album Details",
+  "screenPlaylistDetails": "Playlist Details",
+  "playerPlay": "Play",
+  "playerPause": "Pause",
+  "playerNext": "Next track",
+  "playerPrevious": "Previous track",
+  "playerSeekForward": "Seek forward 10 seconds",
+  "playerSeekBackward": "Seek backward 10 seconds",
+  "playerShuffle": "Shuffle",
+  "playerRepeatOff": "Repeat off",
+  "playerRepeatAll": "Repeat all",
+  "playerRepeatOne": "Repeat one",
+  "playerFavorite": "Toggle favorite",
+  "playerSpeed": "Playback speed",
+  "playerSpeedValue": "{speed}x",
+  "@playerSpeedValue": {
+    "placeholders": {
+      "speed": {
+        "type": "String"
+      }
+    }
+  },
+  "playerLyrics": "Lyrics",
+  "playerQueue": "Queue",
+  "playerEqualizer": "Equalizer",
+  "playerBuffering": "Buffering…",
+  "playerReconnecting": "Reconnecting ({attempt}/3)…",
+  "@playerReconnecting": {
+    "placeholders": {
+      "attempt": {
+        "type": "int"
+      }
+    }
+  },
+  "playerNothingPlaying": "Nothing playing",
+  "playerLiveBadge": "LIVE",
+  "playerClose": "Collapse player",
+  "playerSongDetailsAction": "View song details",
+  "queueEmptyTitle": "Your queue is empty",
+  "queueEmptySubtitle": "Play a track, album, or radio station to build your listening queue.",
+  "queueUpNext": "Up Next",
+  "queueNowPlaying": "Now Playing",
+  "queueClear": "Clear queue",
+  "queueClearConfirmTitle": "Clear playback queue?",
+  "queueClearConfirmBody": "Playback will stop and all queued tracks will be removed.",
+  "queueSaveAsPlaylist": "Save as playlist",
+  "queuePlaylistNameHint": "Playlist name",
+  "queueSavedPlaylist": "Saved queue as \"{name}\".",
+  "@queueSavedPlaylist": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "queuePlayNextAction": "Play next",
+  "queueRemoveAction": "Remove from queue",
+  "homeGreetingMorning": "Good morning",
+  "homeGreetingAfternoon": "Good afternoon",
+  "homeGreetingEvening": "Good evening",
+  "homeCustomizeSections": "Customize Home",
+  "homeCustomizeHint": "Show, hide, or drag sections to personalize your Home feed.",
+  "homeResetSections": "Reset layout",
+  "homeOfflineBanner": "Offline Mode — Showing local & cached music",
+  "homeStaleBadge": "Updated earlier",
+  "homeSectionContinueListening": "Continue Listening",
+  "homeSectionRecentlyPlayed": "Recently Played",
+  "homeSectionQuickFavorites": "Quick Favorites",
+  "homeSectionDailyDiscovery": "Daily Music Discovery",
+  "homeSectionRecentlyAdded": "Recently Added",
+  "homeSectionTrending": "Trending Music",
+  "homeSectionPopularSongs": "Popular Songs",
+  "homeSectionPopularAlbums": "Popular Albums",
+  "homeSectionPopularArtists": "Popular Artists",
+  "homeSectionNewReleases": "New Releases",
+  "homeSectionRecommendedPlaylists": "Recommended Playlists",
+  "homeSectionSuggestedMusic": "Suggested Music",
+  "homeSectionChartsPreview": "Music Charts",
+  "homeSectionGenresAndMoods": "Genres & Moods",
+  "homeEmptyTitle": "Your listening space is ready",
+  "homeEmptySubtitle": "Search YouTube Music or open Explore to start discovering tracks and building your personal feed.",
+  "homeOpenExplore": "Open Explore",
+  "exploreTitle": "Explore",
+  "exploreCharts": "Music Charts",
+  "exploreTopSongs": "Popular Songs",
+  "exploreTopVideos": "Trending Videos",
+  "exploreTopArtists": "Popular Artists",
+  "exploreNewReleases": "New Releases",
+  "exploreGenres": "Browse by Genre",
+  "exploreMoods": "Browse by Mood",
+  "exploreCategoryEmpty": "No playlists available for this category right now.",
+  "searchHint": "Search songs, artists, albums, or paste URL…",
+  "searchRecentTitle": "Recent searches",
+  "searchClearHistory": "Clear all",
+  "searchSuggestionsTitle": "Suggestions",
+  "searchUrlDetectedTitle": "YouTube Music link detected",
+  "searchUrlOpenAction": "Open link",
+  "searchOpenUrlAction": "Open YouTube URL",
+  "searchUrlDialogTitle": "Open YouTube / YouTube Music URL",
+  "searchUrlDialogHint": "https://music.youtube.com/watch?v=...",
+  "searchUrlInvalid": "Enter a valid YouTube or YouTube Music link.",
+  "searchBrowseGenresTitle": "Browse by genre",
+  "searchResultsTitle": "Results for \"{query}\"",
+  "@searchResultsTitle": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "searchFilterAll": "All",
+  "searchFilterSongs": "Songs",
+  "searchFilterArtists": "Artists",
+  "searchFilterAlbums": "Albums",
+  "searchFilterPlaylists": "Playlists",
+  "searchFilterVideos": "Videos",
+  "searchScopeKeyword": "Keywords",
+  "searchScopeGenre": "Genre",
+  "searchScopeArtist": "Artist",
+  "searchScopeAlbum": "Album",
+  "searchSortLabel": "Sort",
+  "searchSortRelevance": "Relevance",
+  "searchSortTitle": "Title (A–Z)",
+  "searchSortArtist": "Artist (A–Z)",
+  "searchSortDuration": "Duration",
+  "searchNoMatchesTitle": "No matching music found",
+  "searchNoMatchesSubtitle": "Try broader keywords or clear your active search filters.",
+  "searchClearFilters": "Clear filters",
+  "detailsPlayAll": "Play all",
+  "detailsShufflePlay": "Shuffle",
+  "detailsQueueAll": "Queue all",
+  "detailsFollowArtist": "Follow",
+  "detailsFollowingArtist": "Following",
+  "detailsShare": "Share",
+  "detailsRelatedSongs": "Related songs",
+  "detailsTopSongs": "Top songs",
+  "detailsAlbums": "Albums",
+  "detailsSingles": "Singles & EPs",
+  "detailsVideos": "Music videos",
+  "detailsFeaturedOn": "Featured on",
+  "detailsSimilarArtists": "Similar artists",
+  "detailsTracksCount": "{count, plural, =0{No tracks} one{1 track} other{{count} tracks}}",
+  "@detailsTracksCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "detailsStreamingOnlyPolicy": "Streaming only — downloads disabled per source policy",
+  "detailsStreamingOnlyDownloadLabel": "Downloads disabled (Streaming only)",
+  "detailsDescriptionEmpty": "No description provided for this release.",
+  "detailsAddedToQueue": "Added \"{title}\" to queue.",
+  "@detailsAddedToQueue": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "detailsPlayingNext": "Playing \"{title}\" next.",
+  "@detailsPlayingNext": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "detailsOpenArtist": "Open artist",
+  "detailsOpenAlbum": "Open album",
+  "playlistAddToTitle": "Add to playlist",
+  "playlistCreateAction": "New playlist",
+  "playlistCreateTitle": "Create playlist",
+  "playlistCreateSmartAction": "Create smart playlist",
+  "playlistSmartRuleLabel": "Smart playlist rule",
+  "playlistImportAction": "Import playlist (M3U8 / JSON)",
+  "playlistBackupAction": "Backup all playlists",
+  "playlistRestoreAction": "Restore playlists backup",
+  "playlistNoneEditableTitle": "No custom playlists yet",
+  "playlistNoneEditableSubtitle": "Create a playlist to organize your favorite tracks and local songs.",
+  "playlistAddedTrackFeedback": "Added to \"{name}\".",
+  "@playlistAddedTrackFeedback": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "playlistImportedFeedback": "Imported playlist \"{name}\".",
+  "@playlistImportedFeedback": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "playlistRestoredFeedback": "Restored {count} playlists.",
+  "@playlistRestoredFeedback": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "playlistDuplicatedFeedback": "Duplicated \"{name}\".",
+  "@playlistDuplicatedFeedback": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "playlistDescriptionHint": "Description (optional)",
+  "playlistCollectionHint": "Collection tag (e.g. Focus, Workout)",
+  "playlistSortPinned": "Pinned first",
+  "playlistSortRecent": "Recently created",
+  "playlistSortName": "Name (A–Z)",
+  "playlistSortUpdated": "Recently updated",
+  "playlistSortTrackCount": "Most tracks",
+  "playlistPinAction": "Pin playlist",
+  "playlistUnpinAction": "Unpin playlist",
+  "playlistDuplicateAction": "Duplicate playlist",
+  "playlistExportM3u8Action": "Export as M3U8",
+  "playlistExportJsonAction": "Export as JSON",
+  "playlistDeleteAction": "Delete playlist",
+  "playlistEditAction": "Edit playlist",
+  "playlistChangeArtworkAction": "Custom artwork",
+  "playlistDeleteConfirmBody": "Delete \"{name}\"? Tracks remain in your library.",
+  "@playlistDeleteConfirmBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "playlistRemoveTrackAction": "Remove from playlist",
+  "playlistOfflineOnlyFilter": "Offline only",
+  "libraryPlaylistsSection": "Playlists & Smart Mixes",
+  "libraryTracksSection": "Personal Library Tracks",
+  "libraryCollectionsAll": "All collections",
+  "librarySearchHint": "Filter your library tracks…",
+  "librarySortPlayCount": "Most played",
+  "libraryFilterOnline": "Online",
+  "libraryFilterDownloaded": "Downloaded",
+  "libraryFilterLocal": "Local",
+  "libraryTracksEmptyTitle": "Your library is empty",
+  "libraryTracksEmptySubtitle": "Play tracks, download authorized audio, or scan local music files to build your library.",
+  "favoritesTabLocal": "Local",
+  "favoritesEmptyTitle": "No favorites here yet",
+  "favoritesEmptySubtitle": "Tap the heart icon on any song, local track, artist, album, or playlist to save it here.",
+  "favoritesRemoveTooltip": "Remove from favorites",
+  "historyTabTimeline": "Timeline",
+  "historyTabMostPlayed": "Most Played",
+  "historyEmptyTitle": "No listening history yet",
+  "historyEmptySubtitle": "Tracks you play across online streams and local storage will appear here.",
+  "historyMostPlayedEmptyTitle": "No play counts recorded yet",
+  "historyMostPlayedEmptySubtitle": "Listen past 30 seconds or half a track to build your most played ranking.",
+  "historyRemoveEntryTooltip": "Remove entry",
+  "historyPlayCountLabel": "{count, plural, =1{1 play} other{{count} plays}}",
+  "@historyPlayCountLabel": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "localTabFolders": "Folders",
+  "localTabRecentAndFav": "Recent & Fav",
+  "localScanFolderAction": "Scan folder",
+  "localRescanAction": "Rescan device",
+  "localSearchHint": "Filter local songs, artists, albums…",
+  "localSortTitle": "Title",
+  "localSortArtist": "Artist",
+  "localSortAlbum": "Album",
+  "localSortDuration": "Duration",
+  "localSortDateAdded": "Date added",
+  "localEmptyTitle": "No local audio files indexed",
+  "localEmptySubtitle": "Grant audio permission and rescan your device or pick a music folder.",
+  "localGrantAndScanAction": "Grant & scan",
+  "localOpenSettingsAction": "Open app settings",
+  "localScanFoundCount": "Indexed {count} local audio files.",
+  "@localScanFoundCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "localUnknownAlbum": "Unknown Album",
+  "localRecentEmptyTitle": "No local recents or favorites yet",
+  "localRecentEmptySubtitle": "Play or favorite local tracks to see them here.",
+  "localFavoriteSongsHeading": "Favorite Local Songs",
+  "downloadsAddUrlAction": "Add authorized URL",
+  "downloadsStorageTitle": "Offline Download Storage",
+  "downloadsEmptyTitle": "No offline downloads yet",
+  "downloadsEmptySubtitle": "Download authorized direct audio files for offline playback. YouTube Music remains streaming-only.",
+  "downloadsActiveSection": "Active Queue",
+  "downloadsHistorySection": "Downloaded & History",
+  "downloadsAuthorizedPolicyHint": "Only authorized direct/CC/public-domain audio URLs are permitted. YouTube links are blocked.",
+  "downloadsTrackTitleHint": "Track title (optional)",
+  "downloadsArtistHint": "Artist name (optional)",
+  "downloadsStatusPaused": "Paused",
+  "downloadsStatusQueued": "Queued",
+  "downloadsStatusFailed": "Failed",
+  "downloadsStatusCanceled": "Canceled",
+  "downloadsResumeAction": "Resume",
+  "downloadsDownloadTrackAction": "Download offline",
+  "downloadsQueuedFeedback": "Queued \"{title}\" for download.",
+  "@downloadsQueuedFeedback": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "actionCancel": "Cancel",
+  "actionSave": "Save",
+  "actionEdit": "Edit",
+  "actionDelete": "Delete",
+  "lyricsTitle": "Lyrics",
+  "lyricsNoTrackSubtitle": "Play a song to view synchronized or static lyrics.",
+  "lyricsImportedSuccess": "Custom lyrics imported.",
+  "lyricsEmptyTitle": "No lyrics found",
+  "lyricsEmptySubtitle": "Import an .lrc / .txt file or search online lyrics.",
+  "lyricsImportAction": "Import .lrc / .txt",
+  "lyricsSearchOnlineAction": "Search online lyrics",
+  "lyricsCustomizeAction": "Customize lyrics",
+  "lyricsOffsetLabel": "Sync {ms} ms",
+  "@lyricsOffsetLabel": {
+    "placeholders": {
+      "ms": {
+        "type": "int"
+      }
+    }
+  },
+  "lyricsFontSizeLabel": "Font size",
+  "lyricsAlignmentLabel": "Alignment",
+  "lyricsAlignCenter": "Centered",
+  "lyricsAlignStart": "Left",
+  "lyricsBackgroundLabel": "Background",
+  "lyricsBgArtwork": "Artwork",
+  "lyricsBgTheme": "Theme",
+  "lyricsBgAmoled": "AMOLED",
+  "lyricsBgFrosted": "Frosted",
+  "equalizerTitle": "Equalizer & DSP",
+  "equalizerSaveProfile": "Save custom profile",
+  "equalizerResetFlat": "Reset to Flat",
+  "equalizerEnableTitle": "Enable Audio Equalizer",
+  "equalizerEnabledSubtitle": "Active profile: {name}",
+  "@equalizerEnabledSubtitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "equalizerDisabledSubtitle": "Audio effects bypassed",
+  "equalizerPresetsLabel": "Presets & Custom Profiles",
+  "equalizerProfileSaved": "Saved profile \"{name}\".",
+  "@equalizerProfileSaved": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "equalizerBandsHeader": "10-Band Frequency Curve",
+  "equalizerEffectsHeader": "Soundstage & Tone",
+  "equalizerBassBoost": "Bass Booster",
+  "equalizerVirtualizer": "Virtualizer",
+  "equalizerTreble": "Treble Adjustment",
+  "equalizerBalance": "Audio Balance",
+  "equalizerBalanceCenter": "Center",
+  "equalizerReplayGain": "ReplayGain",
+  "equalizerReplayGainTrackValue": "Active track gain: {db} dB",
+  "@equalizerReplayGainTrackValue": {
+    "placeholders": {
+      "db": {
+        "type": "String"
+      }
+    }
+  },
+  "equalizerReplayGainSubtitle": "Apply embedded track loudness tags automatically",
+  "equalizerPreampLabel": "ReplayGain / Normalization Preamp",
+  "equalizerAppliedGainLabel": "Applied loudness adjustment: {db} dB",
+  "@equalizerAppliedGainLabel": {
+    "placeholders": {
+      "db": {
+        "type": "String"
+      }
+    }
+  },
+  "equalizerProfileNameHint": "Profile name",
+  "radioTitle": "Internet Radio",
+  "radioAddStation": "Add Station",
+  "radioEditStation": "Edit Station",
+  "radioBrowseDirectory": "Open Radio Directory",
+  "radioImportPlaylist": "Import M3U / PLS",
+  "radioExportM3u": "Export M3U",
+  "radioLiveNowLabel": "Live broadcast",
+  "radioSearchHint": "Filter stations by name, category, or country…",
+  "radioNoMatchesTitle": "No matching stations",
+  "radioNoMatchesSubtitle": "Try clearing your search or category filter.",
+  "radioEmptyTitle": "No radio stations yet",
+  "radioEmptySubtitle": "Add a direct HTTP/HTTPS/HLS stream, import M3U/PLS, or browse the open directory.",
+  "radioClearFilters": "Clear filters",
+  "radioDeleteConfirmTitle": "Remove station?",
+  "radioDeleteConfirmBody": "Remove \"{name}\" from your saved radio stations?",
+  "@radioDeleteConfirmBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "radioCategoryAll": "All",
+  "radioCategoryFavorites": "Favorites",
+  "radioStationNameHint": "Station name",
+  "radioStationUrlHint": "Stream URL (http/https/hls)",
+  "radioStationCategoryHint": "Category (optional)",
+  "radioStationCountryHint": "Country (optional)",
+  "radioStationArtworkHint": "Artwork URL (optional)",
+  "radioInvalidUrlError": "Enter a valid HTTP or HTTPS URL.",
+  "radioImportedCount": "Imported {count, plural, =1{1 station} other{{count} stations}}.",
+  "@radioImportedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "radioImportFromFile": "Pick .m3u / .m3u8 / .pls file",
+  "radioImportUrlHint": "Playlist URL (.m3u / .m3u8 / .pls)",
+  "radioImportFromUrlAction": "Import from URL",
+  "radioDirectorySearchHint": "Search open directory stations…",
+  "radioSaveStationAction": "Save station",
+  "radioStationSavedFeedback": "Saved \"{name}\" to Internet Radio.",
+  "@radioStationSavedFeedback": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "playerSleepTimer": "Sleep timer",
+  "playerSleepTimerOff": "Off",
+  "playerSleepTimerMinutes": "{minutes} min",
+  "@playerSleepTimerMinutes": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "playerSleepEndOfTrack": "End of current track",
+  "playerSleepActiveLabel": "Sleep timer active",
+  "commonLoadMore": "Load more"
+}

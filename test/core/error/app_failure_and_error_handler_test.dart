@@ -1,0 +1,103 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:orbitune/core/error/app_failure.dart';
+import 'package:orbitune/core/error/error_handler.dart';
+import 'package:orbitune/core/logging/app_logger.dart';
+
+void main() {
+  group('Result & AppFailure', () {
+    test('Success exposes value and fold calls onSuccess', () {
+      const result = Result<int>.success(42);
+      expect(result.isSuccess, isTrue);
+      expect(result.isFailure, isFalse);
+      expect(result.valueOrNull, 42);
+      expect(result.failureOrNull, isNull);
+      expect(
+        result.fold(
+          onSuccess: (int v) => 'ok:$v',
+          onFailure: (AppFailure f) => 'err:${f.message}',
+        ),
+        'ok:42',
+      );
+    });
+
+    test('FailureResult exposes failure and fold calls onFailure', () {
+      const failure = UnauthorizedDownloadFailure('Blocked by source policy');
+      const result = Result<int>.failure(failure);
+      expect(result.isSuccess, isFalse);
+      expect(result.isFailure, isTrue);
+      expect(result.valueOrNull, isNull);
+      expect(result.failureOrNull, same(failure));
+      expect(
+        result.fold(
+          onSuccess: (int v) => 'ok:$v',
+          onFailure: (AppFailure f) => 'err:${f.message}',
+        ),
+        'err:Blocked by source policy',
+      );
+    });
+  });
+
+  group('AppLogger', () {
+    test('retains at most maxEntries in chronological order', () {
+      final logger = AppLogger(maxEntries: 3);
+      logger.debug('T', 'one');
+      logger.info('T', 'two');
+      logger.warning('T', 'three');
+      logger.error('T', 'four');
+
+      expect(logger.entries.length, 3);
+      expect(logger.entries.map((e) => e.message).toList(), <String>[
+        'two',
+        'three',
+        'four',
+      ]);
+      expect(logger.entries.last.level, LogLevel.error);
+
+      logger.clear();
+      expect(logger.entries, isEmpty);
+    });
+  });
+
+  group('ErrorHandler', () {
+    test('captures FormatException as ValidationFailure', () {
+      final logger = AppLogger();
+      final handler = ErrorHandler(logger);
+
+      final failure = handler.capture(
+        const FormatException('Malformed JSON'),
+        StackTrace.current,
+        tag: 'Backup',
+      );
+
+      expect(failure, isA<ValidationFailure>());
+      expect(failure.message, 'Malformed JSON');
+      expect(logger.entries.single.level, LogLevel.warning);
+    });
+
+    test('maps every StreamFailureReason to a friendly user message', () {
+      final handler = ErrorHandler(AppLogger());
+
+      for (final reason in StreamFailureReason.values) {
+        final msg = handler.userMessage(
+          StreamUnavailableFailure('raw', reason: reason),
+        );
+        expect(msg, isNotEmpty);
+        expect(msg, isNot(contains('Exception')));
+      }
+
+      expect(
+        handler.userMessage(const NetworkFailure('Timeout', isOffline: true)),
+        contains('offline'),
+      );
+    });
+
+    test('runGuarded executes callback cleanly', () async {
+      final handler = ErrorHandler(AppLogger());
+      var ran = false;
+      await handler.runGuarded(() async {
+        ran = true;
+      });
+      expect(ran, isTrue);
+    });
+  });
+}

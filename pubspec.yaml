@@ -1,0 +1,100 @@
+name: orbitune
+description: A free, open-source Material 3 Expressive online and offline music player built with Flutter and Dart.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '^3.12.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  intl: any
+
+  # Audio & Media Playback
+  just_audio: ^0.10.6
+  audio_service: ^0.18.19
+  audio_session: ^0.2.4
+  audio_video_progress_bar: ^2.0.3
+
+  # YouTube Music Metadata & Stream Resolution
+  dart_ytmusic_api: ^1.3.7
+  youtube_explode_dart: ^3.1.0
+
+  # State Management & Immutable Models
+  flutter_riverpod: ^3.2.1
+  riverpod_annotation: ^4.0.2
+  rxdart: ^0.28.0
+  freezed_annotation: ^3.1.0
+  json_annotation: ^4.12.0
+
+  # Networking & Connectivity
+  dio: ^5.11.1
+  http: ^1.7.0
+  connectivity_plus: ^7.3.2
+
+  # Database & Persistence
+  sqflite: ^2.4.7
+  shared_preferences: ^2.5.6
+  hive_ce: ^2.25.0
+  hive_ce_flutter: ^2.6.2
+
+  # UI, Theme & Motion
+  flex_color_scheme: ^8.4.0
+  dynamic_color: ^1.9.0
+  cached_network_image: ^4.0.3
+  palette_generator_plus: ^1.0.0
+  shimmer: ^4.0.0
+  lottie: ^3.7.0
+  flutter_animate: ^4.5.2
+
+  # Files, Local Metadata & System
+  file_picker: ^13.6.3
+  path_provider: ^2.1.6
+  path: ^1.9.1
+  permission_handler: ^12.0.3
+  share_plus: ^13.3.1
+  flutter_cache_manager: ^3.6.0
+  audio_metadata_reader: ^1.8.1
+  crypto: ^3.0.8
+  package_info_plus: ^10.2.2
+
+  # Lyrics & Routing
+  flutter_lyric: ^4.1.0
+  go_router: ^18.2.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  build_runner: ^2.15.1
+  riverpod_generator: ^4.0.3
+  freezed: ^3.2.5
+  json_serializable: ^6.13.0
+  sqflite_common_ffi: ^2.4.8
+  mocktail: ^1.0.5
+
+flutter:
+  uses-material-design: true
+  generate: true
+
+  assets:
+    - assets/animations/
+
+  fonts:
+    - family: SpaceGrotesk
+      fonts:
+        - asset: assets/fonts/SpaceGrotesk-Variable.ttf
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Variable.ttf
+
+hooks:
+  user_defines:
+    sqlite3:
+      source: system
+      name_linux: /usr/lib/aarch64-linux-gnu/libsqlite3.so.0

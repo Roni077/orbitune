@@ -1,0 +1,233 @@
+import 'dart:io';
+
+import 'package:orbitune/core/error/app_failure.dart';
+import 'package:orbitune/core/network/network_connectivity_service.dart';
+import 'package:orbitune/core/utils/path_utils.dart';
+import 'package:orbitune/features/player/data/streaming_format_detector.dart';
+import 'package:orbitune/features/player/domain/track.dart';
+import 'package:orbitune/features/settings/domain/app_settings.dart';
+
+/// Playable URI and stream metadata resolved for a [Track].
+final class ResolvedTrackSource {
+  /// Creates a [ResolvedTrackSource].
+  const ResolvedTrackSource({
+    required this.uri,
+    required this.codec,
+    this.headers,
+    this.isLiveStream = false,
+    this.isCacheable = false,
+  });
+
+  /// Final playable URI (`file://`, `content://`, `http://`, or `https://`).
+  final Uri uri;
+
+  /// Detected or declared audio codec/container format.
+  final AudioCodec codec;
+
+  /// Optional HTTP headers required by the audio source.
+  final Map<String, String>? headers;
+
+  /// Whether the stream represents a continuous live broadcast.
+  final bool isLiveStream;
+
+  /// Whether progressive disk caching may safely be used for this stream.
+  final bool isCacheable;
+}
+
+/// Optional delegate resolved in Phase 3 for lazy YouTube Music stream lookup.
+typedef YouTubeStreamResolverDelegate =
+    Future<Result<ResolvedTrackSource>> Function(
+      Track track,
+      AudioQualityPreference quality,
+    );
+
+/// Resolves a domain [Track] into a concrete playable [ResolvedTrackSource]
+/// while enforcing network policies and source separation.
+abstract interface class TrackStreamResolver {
+  /// Resolves [track] for playback under [quality] and [networkMode].
+  Future<Result<ResolvedTrackSource>> resolve(
+    Track track, {
+    required AudioQualityPreference quality,
+    required StreamingNetworkMode networkMode,
+  });
+}
+
+/// Default Phase 2 [TrackStreamResolver] supporting local files, downloaded
+/// tracks, direct HTTP/HTTPS/HLS/M3U8 URLs, internet radio streams, and an
+/// injectable delegate for Phase 3 YouTube Music resolution.
+final class DefaultTrackStreamResolver implements TrackStreamResolver {
+  /// Creates a [DefaultTrackStreamResolver].
+  const DefaultTrackStreamResolver({
+    required this._connectivityService,
+    this._youTubeDelegate,
+  });
+
+  final NetworkConnectivityService _connectivityService;
+  final YouTubeStreamResolverDelegate? _youTubeDelegate;
+
+  @override
+  Future<Result<ResolvedTrackSource>> resolve(
+    Track track, {
+    required AudioQualityPreference quality,
+    required StreamingNetworkMode networkMode,
+  }) async {
+    switch (track.sourceType) {
+      case TrackSourceType.local:
+      case TrackSourceType.download:
+        return _resolveLocalOrDownload(track);
+      case TrackSourceType.directUrl:
+      case TrackSourceType.radio:
+        return _resolveDirectRemote(track, networkMode: networkMode);
+      case TrackSourceType.youtubeMusic:
+        return _resolveYouTubeMusic(
+          track,
+          quality: quality,
+          networkMode: networkMode,
+        );
+    }
+  }
+
+  Future<Result<ResolvedTrackSource>> _resolveLocalOrDownload(
+    Track track,
+  ) async {
+    final rawPath = track.localPath;
+    if (rawPath == null || rawPath.trim().isEmpty) {
+      return const Result.failure(
+        ValidationFailure('Local audio path is missing for this track.'),
+      );
+    }
+
+    final parsed = Uri.tryParse(rawPath);
+    if (parsed != null && parsed.scheme == 'content') {
+      final codec = StreamingFormatDetector.detectFromPath(
+        rawPath,
+        fallback: track.codec,
+      );
+      return Result.success(
+        ResolvedTrackSource(uri: parsed, codec: codec, isLiveStream: false),
+      );
+    }
+
+    final filePath = parsed != null && parsed.scheme == 'file'
+        ? PathUtils.fromUri(parsed)
+        : PathUtils.canonicalize(rawPath);
+    final file = File(filePath);
+    if (!await file.exists()) {
+      return const Result.failure(
+        ValidationFailure('Local audio file could not be found on disk.'),
+      );
+    }
+
+    final codec = StreamingFormatDetector.detectFromPath(
+      filePath,
+      fallback: track.codec,
+    );
+    return Result.success(
+      ResolvedTrackSource(
+        uri: PathUtils.toUri(filePath),
+        codec: codec,
+        isLiveStream: false,
+      ),
+    );
+  }
+
+  Future<Result<ResolvedTrackSource>> _resolveDirectRemote(
+    Track track, {
+    required StreamingNetworkMode networkMode,
+  }) async {
+    final policyCheck = await _connectivityService.checkStreamingAllowed(
+      networkMode,
+      isRemote: true,
+    );
+    if (policyCheck case FailureResult<void>(:final failure)) {
+      return Result.failure(failure);
+    }
+
+    final rawUri = track.streamUri;
+    if (rawUri == null || rawUri.trim().isEmpty) {
+      return const Result.failure(
+        ValidationFailure('Stream URL is missing for this track.'),
+      );
+    }
+
+    final uri = Uri.tryParse(rawUri.trim());
+    if (uri == null ||
+        !StreamingFormatDetector.isSupportedRemoteScheme(uri.scheme)) {
+      return const Result.failure(
+        ValidationFailure(
+          'Unsupported stream URL. Use an HTTP or HTTPS audio stream.',
+        ),
+      );
+    }
+
+    final codec = StreamingFormatDetector.detectFromUri(
+      uri,
+      fallback: track.codec,
+    );
+    final isLive =
+        track.isLiveStream || track.sourceType == TrackSourceType.radio;
+    final isAdaptive = codec == AudioCodec.hls || codec == AudioCodec.m3u8;
+
+    return Result.success(
+      ResolvedTrackSource(
+        uri: uri,
+        headers: track.headers,
+        codec: codec,
+        isLiveStream: isLive,
+        isCacheable: !isLive && !isAdaptive,
+      ),
+    );
+  }
+
+  Future<Result<ResolvedTrackSource>> _resolveYouTubeMusic(
+    Track track, {
+    required AudioQualityPreference quality,
+    required StreamingNetworkMode networkMode,
+  }) async {
+    final policyCheck = await _connectivityService.checkStreamingAllowed(
+      networkMode,
+      isRemote: true,
+    );
+    if (policyCheck case FailureResult<void>(:final failure)) {
+      return Result.failure(failure);
+    }
+
+    final effectiveQuality = networkMode == StreamingNetworkMode.dataSaver
+        ? AudioQualityPreference.low
+        : quality;
+
+    final existingUri = track.streamUri;
+    if (existingUri != null && existingUri.isNotEmpty) {
+      final uri = Uri.tryParse(existingUri);
+      if (uri != null &&
+          StreamingFormatDetector.isSupportedRemoteScheme(uri.scheme)) {
+        final codec = StreamingFormatDetector.detectFromUri(
+          uri,
+          fallback: track.codec,
+        );
+        final isAdaptive = codec == AudioCodec.hls || codec == AudioCodec.m3u8;
+        return Result.success(
+          ResolvedTrackSource(
+            uri: uri,
+            headers: track.headers,
+            codec: codec,
+            isLiveStream: track.isLiveStream,
+            isCacheable: !track.isLiveStream && !isAdaptive,
+          ),
+        );
+      }
+    }
+
+    final delegate = _youTubeDelegate;
+    if (delegate != null) {
+      return delegate(track, effectiveQuality);
+    }
+
+    return const Result.failure(
+      StreamUnavailableFailure(
+        'YouTube Music stream resolution activates in Phase 3.',
+        reason: StreamFailureReason.noAudioStream,
+      ),
+    );
+  }
+}

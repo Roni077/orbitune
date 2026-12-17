@@ -1,0 +1,23 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - "**/*.g.dart"
+    - "**/*.freezed.dart"
+    - "lib/l10n/app_localizations*.dart"
+  language:
+    strict-casts: true
+    strict-inference: true
+    strict-raw-types: true
+  errors:
+    invalid_assignment: warning
+    missing_return: error
+    comment_references: warning
+
+linter:
+  rules:
+    await_only_futures: true
+    use_super_parameters: true
+    prefer_const_constructors: true
+    prefer_const_declarations: true
+    avoid_print: true

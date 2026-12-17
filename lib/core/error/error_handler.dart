@@ -1,0 +1,99 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:orbitune/core/error/app_failure.dart';
+import 'package:orbitune/core/logging/app_logger.dart';
+
+/// Centralized crash recovery and failure-to-message translator.
+final class ErrorHandler {
+  /// Creates an [ErrorHandler] backed by [logger].
+  ErrorHandler(this.logger);
+
+  /// Structured logger receiving captured errors and Flutter framework faults.
+  final AppLogger logger;
+
+  /// Executes [appRunner] inside a guarded zone with global error hooks.
+  Future<void> runGuarded(FutureOr<void> Function() appRunner) async {
+    FlutterError.onError = (FlutterErrorDetails details) {
+      logger.error(
+        'FlutterError',
+        details.exceptionAsString(),
+        error: details.exception,
+        stackTrace: details.stack,
+      );
+      if (kDebugMode) {
+        FlutterError.presentError(details);
+      }
+    };
+
+    PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+      logger.error(
+        'PlatformError',
+        'Uncaught platform dispatcher error',
+        error: error,
+        stackTrace: stack,
+      );
+      return true;
+    };
+
+    await runZonedGuarded<Future<void>>(() async => appRunner(), (
+      Object error,
+      StackTrace stack,
+    ) {
+      logger.error(
+        'ZoneError',
+        'Uncaught zoned application error',
+        error: error,
+        stackTrace: stack,
+      );
+    });
+  }
+
+  /// Translates any caught [error] into a typed [AppFailure] and logs it.
+  AppFailure capture(
+    Object error,
+    StackTrace stackTrace, {
+    String tag = 'App',
+    String fallbackMessage = 'Something went wrong. Please try again.',
+  }) {
+    if (error is AppFailure) {
+      logger.warning(tag, error.message, error: error, stackTrace: stackTrace);
+      return error;
+    }
+    if (error is FormatException) {
+      logger.warning(tag, error.message, error: error, stackTrace: stackTrace);
+      return ValidationFailure(error.message, cause: error);
+    }
+
+    logger.error(tag, fallbackMessage, error: error, stackTrace: stackTrace);
+    return UnexpectedFailure(fallbackMessage, cause: error);
+  }
+
+  /// Maps any [AppFailure] to a concise, user-safe message without stack traces.
+  String userMessage(AppFailure failure) => switch (failure) {
+    NetworkFailure(:final isOffline, :final message) =>
+      isOffline
+          ? 'You appear to be offline. Local and downloaded music remain available.'
+          : message,
+    StreamUnavailableFailure(:final reason) => switch (reason) {
+      StreamFailureReason.deleted => 'This track is no longer available.',
+      StreamFailureReason.regionRestricted =>
+        'This track is restricted in your region.',
+      StreamFailureReason.ageRestricted =>
+        'This track requires age verification and cannot play here.',
+      StreamFailureReason.restricted =>
+        'Playback for this track is restricted by the rights holder.',
+      StreamFailureReason.forbiddenOrSabr =>
+        'Stream temporarily blocked. Please retry in a moment.',
+      StreamFailureReason.interfaceChanged =>
+        'Could not resolve this track due to an upstream format change.',
+      StreamFailureReason.noAudioStream =>
+        'No compatible audio stream was found for this item.',
+    },
+    DatabaseFailure(:final message) => message,
+    PermissionFailure(:final message) => message,
+    UnauthorizedDownloadFailure(:final message) => message,
+    ValidationFailure(:final message) => message,
+    UnexpectedFailure(:final message) => message,
+  };
+}
