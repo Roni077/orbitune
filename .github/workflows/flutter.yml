@@ -69,6 +69,25 @@ jobs:
           flutter-version: '3.44.9'
           cache: true
 
+      - name: Patch Flutter 3.44 AGP 9 built-in Kotlin guard
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+          p = pathlib.Path(os.environ["FLUTTER_ROOT"]) / "packages/flutter_tools/gradle/src/main/kotlin/FlutterPluginUtils.kt"
+          text = p.read_text(encoding="utf-8")
+          old = "            if (!hasKgpPlugin) {"
+          new = (
+              "            val agpMajorVersion = VersionFetcher.getAGPVersion(project)?.major ?: 0\n"
+              "            val builtInKotlinEnabled = agpMajorVersion >= 9 &&\n"
+              "                (project.findProperty(\"android.builtInKotlin\")?.toString()?.toBoolean() != false)\n"
+              "            if (!hasKgpPlugin && !builtInKotlinEnabled) {"
+          )
+          if new not in text:
+              assert old in text, "Expected target block not found in FlutterPluginUtils.kt"
+              p.write_text(text.replace(old, new, 1), encoding="utf-8")
+              print("Patched FlutterPluginUtils.kt for AGP 9 built-in Kotlin")
+          PY
+
       - name: Setup Android SDK components
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
@@ -116,6 +135,25 @@ jobs:
           channel: 'stable'
           flutter-version: '3.44.9'
           cache: true
+
+      - name: Patch Flutter 3.44 AGP 9 built-in Kotlin guard
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+          p = pathlib.Path(os.environ["FLUTTER_ROOT"]) / "packages/flutter_tools/gradle/src/main/kotlin/FlutterPluginUtils.kt"
+          text = p.read_text(encoding="utf-8")
+          old = "            if (!hasKgpPlugin) {"
+          new = (
+              "            val agpMajorVersion = VersionFetcher.getAGPVersion(project)?.major ?: 0\n"
+              "            val builtInKotlinEnabled = agpMajorVersion >= 9 &&\n"
+              "                (project.findProperty(\"android.builtInKotlin\")?.toString()?.toBoolean() != false)\n"
+              "            if (!hasKgpPlugin && !builtInKotlinEnabled) {"
+          )
+          if new not in text:
+              assert old in text, "Expected target block not found in FlutterPluginUtils.kt"
+              p.write_text(text.replace(old, new, 1), encoding="utf-8")
+              print("Patched FlutterPluginUtils.kt for AGP 9 built-in Kotlin")
+          PY
 
       - name: Setup Android SDK components
         run: |
