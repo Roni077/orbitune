@@ -189,7 +189,9 @@ class _NowPlayingMainPane extends ConsumerWidget {
         ? l10n.playerLiveBadge
         : (track.codec != AudioCodec.unknown
               ? track.codec.name.toUpperCase()
-              : track.sourceType.name.toUpperCase());
+              : (track.sourceType == TrackSourceType.youtubeMusic
+                    ? l10n.appTitle.toUpperCase()
+                    : track.sourceType.name.toUpperCase()));
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -528,17 +530,6 @@ class _NowPlayingMainPane extends ConsumerWidget {
                             : Icons.favorite_border_rounded,
                       ),
                     ),
-                    IconButton(
-                      key: const ValueKey<String>('now_playing_seek_backward'),
-                      constraints: const BoxConstraints(
-                        minWidth: 48,
-                        minHeight: 48,
-                      ),
-                      tooltip: l10n.playerSeekBackward,
-                      color: Colors.white,
-                      onPressed: () => notifier.seekBackward(),
-                      icon: const Icon(Icons.replay_10_rounded),
-                    ),
                     TextButton(
                       key: const ValueKey<String>('now_playing_speed_btn'),
                       style: TextButton.styleFrom(
@@ -560,17 +551,6 @@ class _NowPlayingMainPane extends ConsumerWidget {
                           ],
                         ),
                       ),
-                    ),
-                    IconButton(
-                      key: const ValueKey<String>('now_playing_seek_forward'),
-                      constraints: const BoxConstraints(
-                        minWidth: 48,
-                        minHeight: 48,
-                      ),
-                      tooltip: l10n.playerSeekForward,
-                      color: Colors.white,
-                      onPressed: () => notifier.seekForward(),
-                      icon: const Icon(Icons.forward_10_rounded),
                     ),
                     IconButton(
                       key: const ValueKey<String>('now_playing_lyrics_btn'),

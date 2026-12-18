@@ -98,49 +98,36 @@ class DownloadsScreen extends ConsumerWidget {
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              '${l10n.detailsTracksCount(stats.fileCount)} · ${stats.directoryPath}',
-                              maxLines: 2,
+                              '${l10n.detailsTracksCount(stats.fileCount)} · ${PathUtils.basename(stats.directoryPath).isEmpty ? l10n.settingsDownloadLocationDefault : PathUtils.basename(stats.directoryPath)}',
+                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),
                             ),
-                            const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: <Widget>[
-                                OutlinedButton.icon(
-                                  key: const ValueKey<String>(
-                                    'downloads_pick_folder_btn',
-                                  ),
-                                  onPressed: () async {
-                                    final uri =
-                                        await FilePicker.pickDirectory();
-                                    if (uri == null) return;
-                                    final picked = uri.scheme == 'file'
-                                        ? PathUtils.fromUri(uri)
-                                        : uri.toString();
-                                    if (picked.isNotEmpty) {
-                                      await ref
-                                          .read(settingsProvider.notifier)
-                                          .updateSettings(
-                                            (AppSettings s) => s.copyWith(
-                                              downloadDirectoryPath: picked,
-                                            ),
-                                          );
-                                    }
-                                  },
-                                  icon: const Icon(Icons.folder_open_rounded),
-                                  label: Text(l10n.settingsDownloadLocation),
-                                ),
-                                FilledButton.tonalIcon(
-                                  onPressed: () =>
-                                      _showAddUrlDialog(context, ref, l10n),
-                                  icon: const Icon(Icons.download_rounded),
-                                  label: Text(l10n.downloadsAddUrlAction),
-                                ),
-                              ],
+                            const SizedBox(height: 12),
+                            OutlinedButton.icon(
+                              key: const ValueKey<String>(
+                                'downloads_pick_folder_btn',
+                              ),
+                              onPressed: () async {
+                                final uri = await FilePicker.pickDirectory();
+                                if (uri == null) return;
+                                final picked = uri.scheme == 'file'
+                                    ? PathUtils.fromUri(uri)
+                                    : uri.toString();
+                                if (picked.isNotEmpty) {
+                                  await ref
+                                      .read(settingsProvider.notifier)
+                                      .updateSettings(
+                                        (AppSettings s) => s.copyWith(
+                                          downloadDirectoryPath: picked,
+                                        ),
+                                      );
+                                }
+                              },
+                              icon: const Icon(Icons.folder_open_rounded),
+                              label: Text(l10n.settingsDownloadLocation),
                             ),
                           ],
                         ),

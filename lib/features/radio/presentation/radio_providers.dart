@@ -6,13 +6,15 @@ import 'package:orbitune/features/radio/data/radio_repository.dart';
 import 'package:orbitune/features/radio/domain/radio_models.dart';
 
 /// Provides Orbitune's [RadioRepository].
-final radioRepositoryProvider = Provider<RadioRepository>(
-  (Ref ref) => RadioRepository(
+final radioRepositoryProvider = Provider<RadioRepository>((Ref ref) {
+  final repo = RadioRepository(
     databaseHelper: ref.watch(databaseHelperProvider),
     connectivityService: ref.watch(networkConnectivityServiceProvider),
     logger: ref.watch(appLoggerProvider),
-  ),
-);
+  );
+  ref.onDispose(repo.dispose);
+  return repo;
+});
 
 /// View state for [InternetRadioScreen].
 final class RadioLibraryState {

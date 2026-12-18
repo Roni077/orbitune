@@ -65,11 +65,13 @@ class _OrbituneAppState extends ConsumerState<OrbituneApp> {
           theme: AppTheme.light(
             dynamicScheme: lightDynamic?.harmonized(),
             useDynamicColor: settings.useDynamicColor,
+            thumbnailQuality: settings.thumbnailQuality,
           ),
           darkTheme: AppTheme.dark(
             amoled: isAmoled,
             dynamicScheme: darkDynamic?.harmonized(),
             useDynamicColor: settings.useDynamicColor,
+            thumbnailQuality: settings.thumbnailQuality,
           ),
         );
       },

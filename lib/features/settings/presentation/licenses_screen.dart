@@ -88,170 +88,145 @@ class _LicensesScreenState extends State<LicensesScreen> {
 
     return Scaffold(
       key: const ValueKey<String>('licenses_screen'),
-      body: CustomScrollView(
-        slivers: <Widget>[
-          SliverAppBar.large(title: Text(l10n.licensesTitle)),
-          SliverToBoxAdapter(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: OrbituneBreakpoints.maxContentWidth,
+      appBar: AppBar(title: Text(l10n.licensesTitle)),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            maxWidth: OrbituneBreakpoints.maxContentWidth,
+          ),
+          child: Column(
+            children: <Widget>[
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  tokens.pagePadding,
+                  OrbituneSpacing.sm,
+                  tokens.pagePadding,
+                  OrbituneSpacing.sm,
                 ),
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    tokens.pagePadding,
-                    8,
-                    tokens.pagePadding,
-                    12,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Card(
-                        color: scheme.surfaceContainerLow,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(
-                            tokens.cardRadius,
+                child: TextField(
+                  key: const ValueKey<String>('licenses_search_field'),
+                  controller: _searchController,
+                  onChanged: (String value) =>
+                      setState(() => _query = value.trim().toLowerCase()),
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    hintText: l10n.licensesSearchHint,
+                    suffixIcon: _query.isEmpty
+                        ? null
+                        : IconButton(
+                            onPressed: () {
+                              _searchController.clear();
+                              setState(() => _query = '');
+                            },
+                            icon: const Icon(Icons.clear_rounded),
                           ),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Text(
-                            l10n.licensesHeaderNotice,
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        key: const ValueKey<String>('licenses_search_field'),
-                        controller: _searchController,
-                        onChanged: (String value) =>
-                            setState(() => _query = value.trim().toLowerCase()),
-                        decoration: InputDecoration(
-                          prefixIcon: const Icon(Icons.search_rounded),
-                          hintText: l10n.licensesSearchHint,
-                          suffixIcon: _query.isEmpty
-                              ? null
-                              : IconButton(
-                                  onPressed: () {
-                                    _searchController.clear();
-                                    setState(() => _query = '');
-                                  },
-                                  icon: const Icon(Icons.clear_rounded),
-                                ),
-                        ),
-                      ),
-                    ],
                   ),
                 ),
               ),
-            ),
-          ),
-          FutureBuilder<List<PackageLicenseGroup>>(
-            future: _licensesFuture,
-            builder:
-                (
-                  BuildContext context,
-                  AsyncSnapshot<List<PackageLicenseGroup>> snapshot,
-                ) {
-                  if (!snapshot.hasData) {
-                    return SliverList(
-                      delegate: SliverChildBuilderDelegate(
-                        (BuildContext context, int index) => Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              maxWidth: OrbituneBreakpoints.maxContentWidth,
-                            ),
-                            child: const OrbituneShimmerTile(),
+              Expanded(
+                child: FutureBuilder<List<PackageLicenseGroup>>(
+                  future: _licensesFuture,
+                  builder:
+                      (
+                        BuildContext context,
+                        AsyncSnapshot<List<PackageLicenseGroup>> snapshot,
+                      ) {
+                        if (!snapshot.hasData) {
+                          return ListView.builder(
+                            itemCount: 6,
+                            itemBuilder: (_, _) => const OrbituneShimmerTile(),
+                          );
+                        }
+
+                        final items = snapshot.data!.where((
+                          PackageLicenseGroup group,
+                        ) {
+                          if (_query.isEmpty) return true;
+                          return group.packageName.toLowerCase().contains(
+                                _query,
+                              ) ||
+                              group.paragraphs.any(
+                                (String p) => p.toLowerCase().contains(_query),
+                              );
+                        }).toList();
+
+                        if (items.isEmpty) {
+                          return OrbituneEmptyState(
+                            title: l10n.licensesTitle,
+                            subtitle: l10n.licensesEmpty,
+                            fallbackIcon: Icons.description_outlined,
+                          );
+                        }
+
+                        return ListView.separated(
+                          padding: EdgeInsets.fromLTRB(
+                            tokens.pagePadding,
+                            OrbituneSpacing.xs,
+                            tokens.pagePadding,
+                            OrbituneSpacing.xl,
                           ),
-                        ),
-                        childCount: 6,
-                      ),
-                    );
-                  }
-
-                  final items = snapshot.data!.where((
-                    PackageLicenseGroup group,
-                  ) {
-                    if (_query.isEmpty) {
-                      return true;
-                    }
-                    return group.packageName.toLowerCase().contains(_query) ||
-                        group.paragraphs.any(
-                          (String p) => p.toLowerCase().contains(_query),
-                        );
-                  }).toList();
-
-                  if (items.isEmpty) {
-                    return SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: OrbituneEmptyState(
-                        title: l10n.licensesTitle,
-                        subtitle: l10n.licensesEmpty,
-                        fallbackIcon: Icons.description_outlined,
-                      ),
-                    );
-                  }
-
-                  return SliverPadding(
-                    padding: EdgeInsets.fromLTRB(
-                      tokens.pagePadding,
-                      0,
-                      tokens.pagePadding,
-                      32,
-                    ),
-                    sliver: SliverList.builder(
-                      itemCount: items.length,
-                      itemBuilder: (BuildContext context, int index) {
-                        final group = items[index];
-                        return Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              maxWidth: OrbituneBreakpoints.maxContentWidth,
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Card(
-                                color: scheme.surfaceContainer,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(
-                                    tokens.cardRadius,
-                                  ),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: ExpansionTile(
-                                  title: Text(
-                                    group.packageName,
-                                    style: theme.textTheme.titleMedium,
-                                  ),
-                                  subtitle: Text(
-                                    '${group.paragraphs.length} license notice(s)',
-                                    style: theme.textTheme.bodySmall,
-                                  ),
-                                  children: <Widget>[
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        16,
-                                        0,
-                                        16,
-                                        16,
-                                      ),
-                                      child: SelectableText(
-                                        group.paragraphs.join('\n\n---\n\n'),
-                                        style: theme.textTheme.bodySmall,
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                          itemCount: items.length,
+                          separatorBuilder: (_, _) => Divider(
+                            height: 1,
+                            color: scheme.outlineVariant.withValues(alpha: 0.3),
+                          ),
+                          itemBuilder: (BuildContext context, int index) {
+                            final group = items[index];
+                            return ListTile(
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: OrbituneSpacing.sm,
+                                vertical: OrbituneSpacing.xs,
                               ),
-                            ),
-                          ),
+                              title: Text(
+                                group.packageName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleMedium,
+                              ),
+                              subtitle: Text(
+                                '${group.paragraphs.length} license notice(s)',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                              trailing: const Icon(
+                                Icons.chevron_right_rounded,
+                              ),
+                              onTap: () => _showLicenseDialog(context, group),
+                            );
+                          },
                         );
                       },
-                    ),
-                  );
-                },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showLicenseDialog(
+    BuildContext context,
+    PackageLicenseGroup group,
+  ) {
+    final l10n = AppLocalizations.of(context)!;
+    final theme = Theme.of(context);
+    return showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text(group.packageName),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              group.paragraphs.join('\n\n---\n\n'),
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(l10n.dialogConfirm),
           ),
         ],
       ),

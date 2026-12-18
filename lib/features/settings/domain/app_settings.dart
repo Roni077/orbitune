@@ -82,6 +82,18 @@ enum LyricsBackgroundMode {
   frostedDark,
 }
 
+/// User-selectable thumbnail image resolution preference.
+enum ThumbnailQualityPreference {
+  /// Compact thumbnails (fastest loading, lowest data & memory).
+  low,
+
+  /// Balanced thumbnail clarity for lists and cards.
+  medium,
+
+  /// Crisp high-resolution artwork on all screens.
+  high,
+}
+
 /// Immutable user preferences persisted in `shared_preferences`.
 @freezed
 sealed class AppSettings with _$AppSettings {
@@ -89,6 +101,8 @@ sealed class AppSettings with _$AppSettings {
   const factory AppSettings({
     @Default(AppThemeMode.dark) AppThemeMode themeMode,
     @Default(true) bool useDynamicColor,
+    @Default(ThumbnailQualityPreference.high)
+    ThumbnailQualityPreference thumbnailQuality,
     String? localeCode,
     @Default(false) bool onboardingCompleted,
     @Default(AppConstants.defaultCrossfadeSeconds) int crossfadeSeconds,

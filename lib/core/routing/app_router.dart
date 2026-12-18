@@ -29,6 +29,7 @@ import 'package:orbitune/features/settings/presentation/about_screen.dart';
 import 'package:orbitune/features/settings/presentation/licenses_screen.dart';
 import 'package:orbitune/features/settings/presentation/settings_notifier.dart';
 import 'package:orbitune/features/settings/presentation/settings_screen.dart';
+import 'package:orbitune/features/settings/presentation/settings_subscreens.dart';
 import 'package:orbitune/features/youtube_music/domain/ytm_models.dart';
 
 /// Creates the application [GoRouter] wired with all 23 routes and deep links.
@@ -242,6 +243,42 @@ GoRouter createAppRouter(
         builder: (BuildContext context, GoRouterState state) =>
             const SettingsScreen(),
         routes: <RouteBase>[
+          GoRoute(
+            path: 'appearance',
+            parentNavigatorKey: rootNavigatorKey,
+            builder: (BuildContext context, GoRouterState state) =>
+                const SettingsAppearanceScreen(),
+          ),
+          GoRoute(
+            path: 'playback',
+            parentNavigatorKey: rootNavigatorKey,
+            builder: (BuildContext context, GoRouterState state) =>
+                const SettingsPlaybackScreen(),
+          ),
+          GoRoute(
+            path: 'network',
+            parentNavigatorKey: rootNavigatorKey,
+            builder: (BuildContext context, GoRouterState state) =>
+                const SettingsNetworkScreen(),
+          ),
+          GoRoute(
+            path: 'downloads',
+            parentNavigatorKey: rootNavigatorKey,
+            builder: (BuildContext context, GoRouterState state) =>
+                const SettingsDownloadsScreen(),
+          ),
+          GoRoute(
+            path: 'library',
+            parentNavigatorKey: rootNavigatorKey,
+            builder: (BuildContext context, GoRouterState state) =>
+                const SettingsLibraryScreen(),
+          ),
+          GoRoute(
+            path: 'storage',
+            parentNavigatorKey: rootNavigatorKey,
+            builder: (BuildContext context, GoRouterState state) =>
+                const SettingsStorageScreen(),
+          ),
           GoRoute(
             path: 'about',
             parentNavigatorKey: rootNavigatorKey,

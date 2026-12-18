@@ -117,6 +117,11 @@ class OrbituneAudioHandler extends BaseAudioHandler
   DateTime _lastPositionPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _lastPersistedIndex = -1;
   int _lastPersistedQueueLength = -1;
+  List<Track>? _lastBroadcastQueue;
+  String? _lastBroadcastTrackId;
+  int _lastBroadcastIndex = -1;
+  String? _lastBroadcastLiveTitle;
+  Duration _lastBroadcastDuration = Duration.zero;
 
   /// Reactive stream of Orbitune [PlaybackStateSnapshot]s.
   ValueStream<PlaybackStateSnapshot> get snapshotStream => _engine.stateStream;
@@ -135,9 +140,9 @@ class OrbituneAudioHandler extends BaseAudioHandler
     if (_sessionConfigured) {
       return;
     }
-    _sessionConfigured = true;
     try {
       await _session.configureForMusic();
+      _sessionConfigured = true;
       _noisySub = _session.becomingNoisyStream.listen((_) {
         _logger.info(
           'AudioSession',
@@ -179,8 +184,15 @@ class OrbituneAudioHandler extends BaseAudioHandler
   /// Applies live [AppSettings] updates to the playback engine and background
   /// notification behavior.
   Future<void> applySettings(AppSettings settings) async {
+    final notificationsEnabledChanged =
+        _showNotifications != settings.showNotifications;
     _showNotifications = settings.showNotifications;
     _backgroundPlaybackEnabled = settings.backgroundPlaybackEnabled;
+    if (notificationsEnabledChanged && _showNotifications) {
+      _lastBroadcastQueue = null;
+      _lastBroadcastTrackId = null;
+      _onEngineStateChanged(_engine.state);
+    }
     await _engine.applySettings(
       crossfadeSeconds: settings.crossfadeSeconds,
       gaplessPlayback: settings.gaplessPlayback,
@@ -469,32 +481,49 @@ class OrbituneAudioHandler extends BaseAudioHandler
   }
 
   void _onEngineStateChanged(PlaybackStateSnapshot snap) {
-    final mediaItems = snap.queue
-        .map((Track t) => t.toMediaItem())
-        .toList(growable: false);
     if (_showNotifications) {
-      queue.add(mediaItems);
-      final current = snap.currentTrack;
-      if (current != null) {
-        var item = current.toMediaItem();
-        final liveTitle = snap.liveStreamTitle;
-        if (liveTitle != null &&
-            liveTitle.isNotEmpty &&
-            (current.isLiveStream ||
-                current.sourceType == TrackSourceType.radio)) {
-          item = item.copyWith(
-            displayTitle: current.title,
-            displaySubtitle: liveTitle,
-            artist: liveTitle,
-          );
-        }
-        mediaItem.add(
-          snap.duration > Duration.zero
-              ? item.copyWith(duration: snap.duration)
-              : item,
+      if (!identical(_lastBroadcastQueue, snap.queue)) {
+        _lastBroadcastQueue = snap.queue;
+        queue.add(
+          snap.queue
+              .map((Track t) => t.toMediaItem())
+              .toList(growable: false),
         );
-      } else {
-        mediaItem.add(null);
+      }
+
+      final current = snap.currentTrack;
+      final trackChanged =
+          current?.id != _lastBroadcastTrackId ||
+          snap.currentIndex != _lastBroadcastIndex ||
+          snap.liveStreamTitle != _lastBroadcastLiveTitle ||
+          snap.duration != _lastBroadcastDuration;
+
+      if (trackChanged) {
+        _lastBroadcastTrackId = current?.id;
+        _lastBroadcastIndex = snap.currentIndex;
+        _lastBroadcastLiveTitle = snap.liveStreamTitle;
+        _lastBroadcastDuration = snap.duration;
+        if (current != null) {
+          var item = current.toMediaItem();
+          final liveTitle = snap.liveStreamTitle;
+          if (liveTitle != null &&
+              liveTitle.isNotEmpty &&
+              (current.isLiveStream ||
+                  current.sourceType == TrackSourceType.radio)) {
+            item = item.copyWith(
+              displayTitle: current.title,
+              displaySubtitle: liveTitle,
+              artist: liveTitle,
+            );
+          }
+          mediaItem.add(
+            snap.duration > Duration.zero
+                ? item.copyWith(duration: snap.duration)
+                : item,
+          );
+        } else {
+          mediaItem.add(null);
+        }
       }
     }
 

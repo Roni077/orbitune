@@ -362,6 +362,14 @@ void main() {
           findsOneWidget,
         );
 
+        // All 10 frequency bands (31Hz - 16kHz) are rendered simultaneously.
+        for (var i = 0; i < 10; i++) {
+          expect(
+            find.byKey(ValueKey<String>('eq_band_slider_$i')),
+            findsOneWidget,
+          );
+        }
+
         // Enable Equalizer switch
         await tester.tap(
           find.byKey(const ValueKey<String>('equalizer_enable_switch')),

@@ -13,14 +13,16 @@ import 'package:orbitune/features/player/presentation/player_providers.dart';
 import 'package:orbitune/features/youtube_music/presentation/youtube_music_providers.dart';
 
 /// Provides Orbitune's [LyricsRepository] singleton.
-final lyricsRepositoryProvider = Provider<LyricsRepository>(
-  (Ref ref) => LyricsRepository(
+final lyricsRepositoryProvider = Provider<LyricsRepository>((Ref ref) {
+  final repo = LyricsRepository(
     databaseHelper: ref.watch(databaseHelperProvider),
     youTubeMusicRepository: ref.watch(youtubeMusicRepositoryProvider),
     connectivityService: ref.watch(networkConnectivityServiceProvider),
     logger: ref.watch(appLoggerProvider),
-  ),
-);
+  );
+  ref.onDispose(repo.dispose);
+  return repo;
+});
 
 /// Bridges [OrbituneAudioHandler] playback position & state into `flutter_lyric`
 /// v4's [LyricProgressSource] without introducing a separate timer.

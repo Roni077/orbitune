@@ -143,6 +143,51 @@ class AppLocalizationsEn extends AppLocalizations {
       'Adapt colors to your Android 12+ wallpaper';
 
   @override
+  String get settingsThumbnailQuality => 'Thumbnail quality';
+
+  @override
+  String get settingsThumbnailLow => 'Low (Data saver)';
+
+  @override
+  String get settingsThumbnailMedium => 'Medium';
+
+  @override
+  String get settingsThumbnailHigh => 'High';
+
+  @override
+  String get settingsSectionNetwork => 'Network & Streaming';
+
+  @override
+  String get settingsSectionDownloads => 'Downloads';
+
+  @override
+  String get settingsSectionLibrary => 'Library & History';
+
+  @override
+  String get settingsSectionStorage => 'Storage & Cache';
+
+  @override
+  String get settingsAppearanceSummary =>
+      'Theme, dynamic color, thumbnail quality, language';
+
+  @override
+  String get settingsPlaybackSummary =>
+      'Audio quality, gapless, crossfade, equalizer';
+
+  @override
+  String get settingsNetworkSummary =>
+      'Streaming network mode and buffer profile';
+
+  @override
+  String get settingsDownloadsSummary => 'Wi-Fi preference and download folder';
+
+  @override
+  String get settingsLibrarySummary => 'Clear playback and search history';
+
+  @override
+  String get settingsStorageSummary => 'Cache management, JSON backup, reset';
+
+  @override
   String get settingsLanguage => 'Language';
 
   @override
@@ -598,7 +643,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get homeEmptySubtitle =>
-      'Search YouTube Music or open Explore to start discovering tracks and building your personal feed.';
+      'Search Orbitune or open Explore to start discovering tracks and building your personal feed.';
 
   @override
   String get homeOpenExplore => 'Open Explore';
@@ -632,7 +677,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'No playlists available for this category right now.';
 
   @override
-  String get searchHint => 'Search songs, artists, albums, or paste URL…';
+  String get searchHint => 'Search songs, artists, albums…';
 
   @override
   String get searchRecentTitle => 'Recent searches';
@@ -644,25 +689,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get searchSuggestionsTitle => 'Suggestions';
 
   @override
-  String get searchUrlDetectedTitle => 'YouTube Music link detected';
+  String get searchUrlDetectedTitle => 'Orbitune stream link detected';
 
   @override
   String get searchUrlOpenAction => 'Open link';
 
   @override
-  String get searchOpenUrlAction => 'Open YouTube URL';
+  String get searchOpenUrlAction => 'Open streaming link';
 
   @override
-  String get searchUrlDialogTitle => 'Open YouTube / YouTube Music URL';
+  String get searchUrlDialogTitle => 'Open Streaming URL';
 
   @override
-  String get searchUrlDialogHint => 'https://music.youtube.com/watch?v=...';
+  String get searchUrlDialogHint =>
+      'https://orbitune.app/watch?v=... or track link';
 
   @override
-  String get searchUrlInvalid => 'Enter a valid YouTube or YouTube Music link.';
+  String get searchUrlInvalid =>
+      'Enter a valid Orbitune or supported streaming link.';
 
   @override
-  String get searchBrowseGenresTitle => 'Browse by genre';
+  String get searchBrowseGenresTitle => 'Browse by Genre';
 
   @override
   String searchResultsTitle(String query) {
@@ -1060,7 +1107,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get downloadsEmptySubtitle =>
-      'Download authorized direct audio files for offline playback. YouTube Music remains streaming-only.';
+      'Download authorized direct audio files for offline playback. Online catalog tracks remain streaming-only.';
 
   @override
   String get downloadsActiveSection => 'Active Queue';
@@ -1070,7 +1117,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get downloadsAuthorizedPolicyHint =>
-      'Only authorized direct/CC/public-domain audio URLs are permitted. YouTube links are blocked.';
+      'Only authorized direct/CC/public-domain audio URLs are permitted. Streaming-only catalog links are blocked.';
 
   @override
   String get downloadsTrackTitleHint => 'Track title (optional)';

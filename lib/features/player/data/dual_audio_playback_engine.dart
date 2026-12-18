@@ -90,6 +90,8 @@ final class DualAudioPlaybackEngine {
   int _loadGeneration = 0;
   String? _lastRecordedTrackId;
   String? _playCountQualifiedTrackId;
+  final Set<int> _unresolvedGaplessIndices = <int>{};
+  final List<AudioSource> _gaplessSources = <AudioSource>[];
 
   AudioQualityPreference _audioQuality = AudioQualityPreference.high;
   StreamingNetworkMode _networkMode = StreamingNetworkMode.all;
@@ -289,6 +291,7 @@ final class DualAudioPlaybackEngine {
     await _cancelCrossfade();
     final safeIndex = initialIndex.clamp(0, tracks.length - 1);
     final generation = ++_loadGeneration;
+    _unresolvedGaplessIndices.clear();
 
     _emit(
       state.copyWith(
@@ -296,6 +299,7 @@ final class DualAudioPlaybackEngine {
         currentIndex: safeIndex,
         position: initialPosition,
         duration: tracks[safeIndex].duration,
+        playing: false,
         status: PlayerStatus.loading,
         activeFailure: null,
         isReconnecting: false,
@@ -341,12 +345,71 @@ final class DualAudioPlaybackEngine {
     required int generation,
     required bool autoPlay,
   }) async {
-    final targetTrack = tracks[targetIndex];
+    var targetTrack = tracks[targetIndex];
 
     if (_usesSingleGaplessQueue) {
+      final targetResolved = await _resolveWithTimeout(targetTrack);
+      if (generation != _loadGeneration) {
+        return const Result.success(null);
+      }
+      final targetSourceValue = switch (targetResolved) {
+        Success<ResolvedTrackSource>(:final value) => value,
+        FailureResult<ResolvedTrackSource>(:final failure) => () {
+          _emit(
+            state.copyWith(
+              status: PlayerStatus.error,
+              playing: false,
+              activeFailure: failure,
+            ),
+          );
+          return null;
+        }(),
+      };
+      if (targetSourceValue == null) {
+        return targetResolved as FailureResult<ResolvedTrackSource>;
+      }
+
+      if (targetTrack.codec == AudioCodec.unknown &&
+          targetSourceValue.codec != AudioCodec.unknown) {
+        targetTrack = targetTrack.copyWith(codec: targetSourceValue.codec);
+        final updatedQueue = List<Track>.of(state.queue);
+        if (targetIndex >= 0 && targetIndex < updatedQueue.length) {
+          updatedQueue[targetIndex] = targetTrack;
+          _emit(state.copyWith(queue: List<Track>.unmodifiable(updatedQueue)));
+        }
+      }
+
       final sources = <AudioSource>[];
+      _unresolvedGaplessIndices.clear();
+      _gaplessSources.clear();
       for (var i = 0; i < tracks.length; i++) {
-        final resolved = await _resolveWithTimeout(tracks[i]);
+        if (i == targetIndex) {
+          sources.add(
+            await _sourceBuilder.buildAudioSource(
+              track: targetTrack,
+              resolved: targetSourceValue,
+              maxCacheSizeMb: _maxCacheSizeMb,
+            ),
+          );
+          continue;
+        }
+
+        final item = tracks[i];
+        final isLazyRemote =
+            item.sourceType == TrackSourceType.youtubeMusic &&
+            (item.streamUri == null || item.streamUri!.isEmpty);
+        if (isLazyRemote) {
+          _unresolvedGaplessIndices.add(i);
+          sources.add(
+            AudioSource.uri(
+              Uri.parse('https://invalid.orbitune.local/track'),
+              tag: item.toMediaItem(),
+            ),
+          );
+          continue;
+        }
+
+        final resolved = await _resolveWithTimeout(item);
         if (generation != _loadGeneration) {
           return const Result.success(null);
         }
@@ -354,30 +417,19 @@ final class DualAudioPlaybackEngine {
           case Success<ResolvedTrackSource>(:final value):
             sources.add(
               await _sourceBuilder.buildAudioSource(
-                track: tracks[i],
+                track: item,
                 resolved: value,
                 maxCacheSizeMb: _maxCacheSizeMb,
               ),
             );
-          case FailureResult<ResolvedTrackSource>(:final failure):
-            if (i == targetIndex) {
-              _emit(
-                state.copyWith(
-                  status: PlayerStatus.error,
-                  playing: false,
-                  activeFailure: failure,
-                ),
-              );
-              return Result.failure(failure);
-            }
-            // Fall back to URI placeholder or stop loading non-active item
-            // cleanly when a remote track fails pre-resolution.
+          case FailureResult<ResolvedTrackSource>():
+            _unresolvedGaplessIndices.add(i);
             sources.add(
               AudioSource.uri(
                 Uri.parse(
-                  tracks[i].streamUri ?? 'https://invalid.orbitune.local/track',
+                  item.streamUri ?? 'https://invalid.orbitune.local/track',
                 ),
-                tag: tracks[i].toMediaItem(),
+                tag: item.toMediaItem(),
               ),
             );
         }
@@ -393,6 +445,9 @@ final class DualAudioPlaybackEngine {
           initialIndex: targetIndex,
           initialPosition: initialPosition,
         );
+        _gaplessSources
+          ..clear()
+          ..addAll(sources);
         if (generation != _loadGeneration) {
           return const Result.success(null);
         }
@@ -405,6 +460,14 @@ final class DualAudioPlaybackEngine {
         );
         if (autoPlay) {
           await _activePlayer.play();
+        }
+        if (_unresolvedGaplessIndices.isNotEmpty) {
+          unawaited(
+            _preResolveNextGaplessSources(
+              generation: generation,
+              aroundIndex: targetIndex,
+            ),
+          );
         }
         return const Result.success(null);
       } catch (error, stack) {
@@ -434,6 +497,15 @@ final class DualAudioPlaybackEngine {
         );
         return Result.failure(failure);
       case Success<ResolvedTrackSource>(:final value):
+        if (targetTrack.codec == AudioCodec.unknown &&
+            value.codec != AudioCodec.unknown) {
+          targetTrack = targetTrack.copyWith(codec: value.codec);
+          final updatedQueue = List<Track>.of(state.queue);
+          if (targetIndex >= 0 && targetIndex < updatedQueue.length) {
+            updatedQueue[targetIndex] = targetTrack;
+            _emit(state.copyWith(queue: List<Track>.unmodifiable(updatedQueue)));
+          }
+        }
         try {
           final source = await _sourceBuilder.buildAudioSource(
             track: targetTrack,
@@ -478,11 +550,83 @@ final class DualAudioPlaybackEngine {
     }
   }
 
-  Future<Result<ResolvedTrackSource>> _resolveWithTimeout(Track track) async {
+  Future<void> _preResolveNextGaplessSources({
+    required int generation,
+    required int aroundIndex,
+  }) async {
+    final candidates = <int>[
+      if (aroundIndex + 1 < state.queue.length) aroundIndex + 1,
+      if (aroundIndex + 2 < state.queue.length) aroundIndex + 2,
+    ];
+    for (final index in candidates) {
+      if (_isDisposed ||
+          generation != _loadGeneration ||
+          !_usesSingleGaplessQueue ||
+          !_unresolvedGaplessIndices.contains(index) ||
+          index >= state.queue.length) {
+        continue;
+      }
+      await _resolveAndSwapGaplessIndex(index, generation: generation);
+    }
+  }
+
+  Future<Result<void>> _resolveAndSwapGaplessIndex(
+    int index, {
+    required int generation,
+  }) async {
+    if (index < 0 || index >= state.queue.length) {
+      return const Result.success(null);
+    }
+    final track = state.queue[index];
+    final resolved = await _resolveWithTimeout(track);
+    if (_isDisposed || generation != _loadGeneration) {
+      return const Result.success(null);
+    }
+    switch (resolved) {
+      case FailureResult<ResolvedTrackSource>(:final failure):
+        return Result.failure(failure);
+      case Success<ResolvedTrackSource>(:final value):
+        var updatedTrack = track;
+        if (updatedTrack.codec == AudioCodec.unknown &&
+            value.codec != AudioCodec.unknown) {
+          updatedTrack = updatedTrack.copyWith(codec: value.codec);
+          final updatedQueue = List<Track>.of(state.queue);
+          if (index < updatedQueue.length) {
+            updatedQueue[index] = updatedTrack;
+            _emit(state.copyWith(queue: List<Track>.unmodifiable(updatedQueue)));
+          }
+        }
+        final source = await _sourceBuilder.buildAudioSource(
+          track: updatedTrack,
+          resolved: value,
+          maxCacheSizeMb: _maxCacheSizeMb,
+        );
+        if (_isDisposed || generation != _loadGeneration) {
+          return const Result.success(null);
+        }
+        _unresolvedGaplessIndices.remove(index);
+        if (index >= 0 && index < _gaplessSources.length) {
+          _gaplessSources[index] = source;
+        }
+        await _activePlayer.removeAudioSourceAt(index);
+        await _activePlayer.insertAudioSource(index, source);
+        return const Result.success(null);
+    }
+  }
+
+  Future<Result<ResolvedTrackSource>> _resolveWithTimeout(
+    Track track, {
+    bool forceRefresh = false,
+  }) async {
     try {
       return await _streamResolver
-          .resolve(track, quality: _audioQuality, networkMode: _networkMode)
-          .timeout(AppConstants.streamConnectTimeout);
+          .resolve(
+            track,
+            quality: _audioQuality,
+            networkMode: _networkMode,
+            forceRefresh: forceRefresh,
+          )
+          .timeout(AppConstants.streamResolutionTimeout);
     } on TimeoutException catch (error) {
       return Result.failure(
         NetworkFailure('Stream connection timed out.', cause: error),
@@ -601,15 +745,56 @@ final class DualAudioPlaybackEngine {
     final target = state.queue[index];
 
     if (_usesSingleGaplessQueue && state.status != PlayerStatus.error) {
-      _emit(
-        state.copyWith(
-          currentIndex: index,
-          position: initialPosition,
-          duration: target.duration,
-          activeFailure: null,
-          liveStreamTitle: null,
-        ),
-      );
+      final generation = _loadGeneration;
+      if (_unresolvedGaplessIndices.contains(index)) {
+        _emit(
+          state.copyWith(
+            currentIndex: index,
+            position: initialPosition,
+            duration: target.duration,
+            playing: false,
+            status: PlayerStatus.loading,
+            activeFailure: null,
+            liveStreamTitle: null,
+          ),
+        );
+        final swapRes = await _resolveAndSwapGaplessIndex(
+          index,
+          generation: generation,
+        );
+        if (generation != _loadGeneration) {
+          return const Result.success(null);
+        }
+        if (swapRes case FailureResult<void>(:final failure)) {
+          _emit(
+            state.copyWith(
+              status: PlayerStatus.error,
+              playing: false,
+              activeFailure: failure,
+            ),
+          );
+          return Result.failure(failure);
+        }
+        _emit(state.copyWith(status: PlayerStatus.ready));
+        if (_unresolvedGaplessIndices.isNotEmpty) {
+          unawaited(
+            _preResolveNextGaplessSources(
+              generation: generation,
+              aroundIndex: index,
+            ),
+          );
+        }
+      } else {
+        _emit(
+          state.copyWith(
+            currentIndex: index,
+            position: initialPosition,
+            duration: target.duration,
+            activeFailure: null,
+            liveStreamTitle: null,
+          ),
+        );
+      }
       await _activePlayer.seek(initialPosition, index: index);
       if (autoPlay && !state.playing) {
         await _activePlayer.play();
@@ -624,6 +809,7 @@ final class DualAudioPlaybackEngine {
         currentIndex: index,
         position: initialPosition,
         duration: target.duration,
+        playing: false,
         status: PlayerStatus.loading,
         activeFailure: null,
         liveStreamTitle: null,
@@ -689,6 +875,9 @@ final class DualAudioPlaybackEngine {
           resolved: value,
           maxCacheSizeMb: _maxCacheSizeMb,
         );
+        if (insertAt <= _gaplessSources.length) {
+          _gaplessSources.insert(insertAt, source);
+        }
         await _activePlayer.insertAudioSource(insertAt, source);
       }
     }
@@ -711,6 +900,7 @@ final class DualAudioPlaybackEngine {
           resolved: value,
           maxCacheSizeMb: _maxCacheSizeMb,
         );
+        _gaplessSources.add(source);
         await _activePlayer.addAudioSource(source);
       }
     }
@@ -744,6 +934,9 @@ final class DualAudioPlaybackEngine {
     );
 
     if (_usesSingleGaplessQueue) {
+      if (index < _gaplessSources.length) {
+        _gaplessSources.removeAt(index);
+      }
       await _activePlayer.removeAudioSourceAt(index);
     } else if (wasCurrent) {
       await skipToIndex(nextIndex, autoPlay: state.playing);
@@ -782,6 +975,11 @@ final class DualAudioPlaybackEngine {
     );
 
     if (_usesSingleGaplessQueue) {
+      if (oldIndex < _gaplessSources.length &&
+          newIndex < _gaplessSources.length) {
+        final movedSource = _gaplessSources.removeAt(oldIndex);
+        _gaplessSources.insert(newIndex, movedSource);
+      }
       await _activePlayer.moveAudioSource(oldIndex, newIndex);
     }
   }
@@ -1068,7 +1266,10 @@ final class DualAudioPlaybackEngine {
           _isReconnecting = false;
           return const Result.success(null);
         }
-        final resolved = await _resolveWithTimeout(track);
+        if (_maxCacheSizeMb > 0) {
+          await _sourceBuilder.invalidateCache(track.id);
+        }
+        final resolved = await _resolveWithTimeout(track, forceRefresh: true);
         if (resolved case Success<ResolvedTrackSource>(:final value)) {
           try {
             final source = await _sourceBuilder.buildAudioSource(
@@ -1076,13 +1277,28 @@ final class DualAudioPlaybackEngine {
               resolved: value,
               maxCacheSizeMb: _maxCacheSizeMb,
             );
-            final duration = await _activePlayer.setAudioSources(
-              <AudioSource>[source],
-              initialIndex: 0,
-              initialPosition: track.isLiveStream
-                  ? Duration.zero
-                  : resumePosition,
-            );
+            final targetPos = track.isLiveStream
+                ? Duration.zero
+                : resumePosition;
+            Duration? duration;
+            if (_usesSingleGaplessQueue &&
+                state.queue.length > 1 &&
+                _gaplessSources.length == state.queue.length) {
+              final idx = state.currentIndex.clamp(0, state.queue.length - 1);
+              _unresolvedGaplessIndices.remove(idx);
+              _gaplessSources[idx] = source;
+              duration = await _activePlayer.setAudioSources(
+                _gaplessSources,
+                initialIndex: idx,
+                initialPosition: targetPos,
+              );
+            } else {
+              duration = await _activePlayer.setAudioSources(
+                <AudioSource>[source],
+                initialIndex: 0,
+                initialPosition: targetPos,
+              );
+            }
             _isReconnecting = false;
             _emit(
               state.copyWith(

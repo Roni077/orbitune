@@ -37,6 +37,7 @@ final class HiveMetadataCache {
   final Box<String>? _box;
   final DateTime Function() _clock;
   final Map<String, String> _memoryFallback = <String, String>{};
+  static const int _maxMemoryFallbackEntries = 80;
 
   /// Reads a cached payload for [key].
   ///
@@ -95,10 +96,15 @@ final class HiveMetadataCache {
       'ttlMs': ttl.inMilliseconds,
       'payload': payload,
     });
-    _memoryFallback[key] = encoded;
     final box = _box;
     if (box != null && box.isOpen) {
       await box.put(key, encoded);
+      return;
+    }
+    _memoryFallback.remove(key);
+    _memoryFallback[key] = encoded;
+    while (_memoryFallback.length > _maxMemoryFallbackEntries) {
+      _memoryFallback.remove(_memoryFallback.keys.first);
     }
   }
 

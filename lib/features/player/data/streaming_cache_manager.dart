@@ -28,13 +28,38 @@ final class StreamingCacheManager {
     return cacheDir;
   }
 
-  /// Resolves a deterministic local cache [File] for [trackId] and [uri].
+  /// Resolves a deterministic local cache [File] for [trackId] and [uri],
+  /// cleaning up empty/corrupt zero-byte leftovers from aborted streams.
   Future<File> cacheFileFor(String trackId, Uri uri) async {
     final dir = await resolveCacheDirectory();
     final safeKey = base64Url.encode(utf8.encode(trackId)).replaceAll('=', '');
     final ext = PathUtils.extension(uri.path);
     final fileName = ext.isEmpty ? '$safeKey.audio' : '$safeKey$ext';
-    return File(PathUtils.join(dir.path, fileName));
+    final file = File(PathUtils.join(dir.path, fileName));
+    if (await file.exists()) {
+      final length = await file.length();
+      if (length == 0) {
+        await file.delete();
+      }
+    }
+    return file;
+  }
+
+  /// Removes any cached audio file associated with [trackId].
+  Future<void> invalidateTrack(String trackId) async {
+    try {
+      final dir = await resolveCacheDirectory();
+      final safeKey = base64Url
+          .encode(utf8.encode(trackId))
+          .replaceAll('=', '');
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is File && PathUtils.basename(entity.path).startsWith(safeKey)) {
+          await entity.delete();
+        }
+      }
+    } catch (_) {
+      // Ignore cleanup errors on cache invalidation.
+    }
   }
 
   /// Evicts oldest cached stream files whenever total cached bytes exceed

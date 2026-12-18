@@ -2,7 +2,11 @@ import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:orbitune/core/theme/orbitune_design_tokens.dart';
+import 'package:orbitune/core/utils/image_url_normalizer.dart';
 import 'package:orbitune/core/utils/path_utils.dart';
+import 'package:orbitune/features/settings/domain/app_settings.dart';
 
 const Set<String> _imageExtensions = <String>{
   '.jpg',
@@ -14,8 +18,22 @@ const Set<String> _imageExtensions = <String>{
   '.heic',
 };
 
-/// Displays local or network album artwork with bounded memory/disk caching
-/// and an accessible tonal fallback icon.
+/// Shared bounded artwork disk cache (400 objects, 14-day stale eviction).
+final class OrbituneArtworkCacheManager {
+  OrbituneArtworkCacheManager._();
+
+  /// Singleton cache manager instance used by [ArtworkImage].
+  static final CacheManager instance = CacheManager(
+    Config(
+      'orbituneArtworkCache',
+      stalePeriod: const Duration(days: 14),
+      maxNrOfCacheObjects: 400,
+    ),
+  );
+}
+
+/// Displays local or network album artwork with bounded memory/disk caching,
+/// selectable quality resolution, and an accessible tonal fallback icon.
 class ArtworkImage extends StatelessWidget {
   /// Creates an [ArtworkImage].
   const ArtworkImage({
@@ -24,6 +42,7 @@ class ArtworkImage extends StatelessWidget {
     required this.size,
     required this.borderRadius,
     this.dataSaver = false,
+    this.thumbnailQuality,
     this.iconSize,
     this.fallbackIcon = Icons.music_note_rounded,
     super.key,
@@ -44,6 +63,9 @@ class ArtworkImage extends StatelessWidget {
   /// Reduces memory and disk cache widths when Data-Saver mode is active.
   final bool dataSaver;
 
+  /// Optional explicit thumbnail quality override.
+  final ThumbnailQualityPreference? thumbnailQuality;
+
   /// Optional icon size for the placeholder glyph.
   final double? iconSize;
 
@@ -53,7 +75,14 @@ class ArtworkImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final cachePx = (size * (dataSaver ? 1.0 : 2.0)).round().clamp(64, 1024);
+    final tokens = OrbituneDesignTokens.of(context);
+    final effectiveQuality = dataSaver
+        ? ThumbnailQualityPreference.low
+        : (thumbnailQuality ?? tokens.thumbnailQuality);
+    final cachePx = ImageUrlNormalizer.targetPixelsFor(
+      effectiveQuality,
+      logicalSize: size,
+    ).clamp(64, 1024);
 
     Widget fallback() => Container(
       width: size,
@@ -73,35 +102,42 @@ class ArtworkImage extends StatelessWidget {
     if (path != null &&
         path.isNotEmpty &&
         _imageExtensions.contains(PathUtils.extension(path))) {
-      final file = File(path);
-      if (file.existsSync()) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(borderRadius),
-          child: Image.file(
-            file,
-            width: size,
-            height: size,
-            fit: BoxFit.cover,
-            cacheWidth: cachePx,
-            errorBuilder: (_, _, _) => fallback(),
-          ),
-        );
-      }
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(borderRadius),
+        child: Image.file(
+          File(path),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          cacheWidth: cachePx,
+          errorBuilder: (_, _, _) => fallback(),
+        ),
+      );
     }
 
     final url = artworkUrl;
     if (url != null && url.isNotEmpty) {
-      final uri = Uri.tryParse(url);
-      if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+      final resolvedUrl = ImageUrlNormalizer.resolve(
+        url,
+        quality: effectiveQuality,
+        logicalSize: size,
+      );
+      final uri = resolvedUrl != null ? Uri.tryParse(resolvedUrl) : null;
+      if (uri != null &&
+          (uri.scheme == 'http' || uri.scheme == 'https') &&
+          resolvedUrl != null) {
         return ClipRRect(
           borderRadius: BorderRadius.circular(borderRadius),
           child: CachedNetworkImage(
-            imageUrl: url,
+            imageUrl: resolvedUrl,
+            cacheManager: OrbituneArtworkCacheManager.instance,
             width: size,
             height: size,
             fit: BoxFit.cover,
             memCacheWidth: cachePx,
+            memCacheHeight: cachePx,
             maxWidthDiskCache: cachePx,
+            maxHeightDiskCache: cachePx,
             placeholder: (_, _) => fallback(),
             errorWidget: (_, _, _) => fallback(),
           ),
@@ -110,20 +146,17 @@ class ArtworkImage extends StatelessWidget {
       final filePath = uri != null && uri.scheme == 'file'
           ? PathUtils.fromUri(uri)
           : url;
-      final artFile = File(filePath);
-      if (artFile.existsSync()) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(borderRadius),
-          child: Image.file(
-            artFile,
-            width: size,
-            height: size,
-            fit: BoxFit.cover,
-            cacheWidth: cachePx,
-            errorBuilder: (_, _, _) => fallback(),
-          ),
-        );
-      }
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(borderRadius),
+        child: Image.file(
+          File(filePath),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          cacheWidth: cachePx,
+          errorBuilder: (_, _, _) => fallback(),
+        ),
+      );
     }
 
     return fallback();

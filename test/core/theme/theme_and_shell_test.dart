@@ -137,14 +137,25 @@ void main() {
           findsOneWidget,
         );
 
-        // Open NavigationDrawer via menu button and navigate to Settings
-        await tester.tap(
+        // Drawer is removed; Home exposes Settings directly.
+        expect(find.byType(NavigationDrawer), findsNothing);
+        expect(
           find.byKey(const ValueKey<String>('library_drawer_button')),
+          findsNothing,
         );
+        await tester.tap(find.byKey(const ValueKey<String>('nav_tab_home')));
         await tester.pumpAndSettle();
         expect(
-          find.byKey(const ValueKey<String>('orbitune_nav_drawer')),
+          find.byKey(const ValueKey<String>('home_settings_btn')),
           findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('home_search_shortcut_btn')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('home_customize_btn')),
+          findsNothing,
         );
 
         // Medium tablet (800dp)

@@ -76,7 +76,9 @@ Future<void> main() async {
           databaseHelper: databaseHelper,
           logger: logger,
           connectivityService: connectivityService,
+          cacheManager: streamingCacheManager,
           youTubeDelegate: ytDelegate,
+          onInvalidateStream: streamResolver.invalidate,
         ),
         config: const AudioServiceConfig(
           androidNotificationChannelId: AppConstants.audioNotificationChannelId,
@@ -94,7 +96,9 @@ Future<void> main() async {
         databaseHelper: databaseHelper,
         logger: logger,
         connectivityService: connectivityService,
+        cacheManager: streamingCacheManager,
         youTubeDelegate: ytDelegate,
+        onInvalidateStream: streamResolver.invalidate,
       );
     }
 

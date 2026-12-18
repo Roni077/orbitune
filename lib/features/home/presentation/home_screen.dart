@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:orbitune/core/constants/app_constants.dart';
@@ -8,7 +7,6 @@ import 'package:orbitune/core/theme/orbitune_design_tokens.dart';
 import 'package:orbitune/core/widgets/orbitune_animated_card.dart';
 import 'package:orbitune/core/widgets/orbitune_empty_state.dart';
 import 'package:orbitune/core/widgets/orbitune_error_state.dart';
-import 'package:orbitune/core/widgets/orbitune_shell_scaffold.dart';
 import 'package:orbitune/core/widgets/orbitune_shimmer.dart';
 import 'package:orbitune/features/home/presentation/home_providers.dart';
 import 'package:orbitune/features/home/presentation/widgets/home_section_customizer_sheet.dart';
@@ -35,12 +33,12 @@ class HomeScreen extends ConsumerWidget {
     final settings = ref.watch(settingsProvider);
     final dataSaver =
         settings.streamingNetworkMode == StreamingNetworkMode.dataSaver;
-    final shellScope = OrbituneShellScope.maybeOf(context);
 
     final orderedSections = _resolveVisibleSections(
       settings.homeSectionOrder,
       settings.hiddenHomeSections,
     );
+    final usedSectionKeys = <String>{};
 
     return Scaffold(
       key: const ValueKey<String>('home_screen'),
@@ -49,36 +47,20 @@ class HomeScreen extends ConsumerWidget {
             ref.read(homeNotifierProvider.notifier).refresh(forceRefresh: true),
         child: CustomScrollView(
           slivers: <Widget>[
-            SliverAppBar.large(
-              leading: shellScope != null
-                  ? IconButton(
-                      key: const ValueKey<String>('home_drawer_button'),
-                      tooltip: l10n.navMenuSemantic,
-                      onPressed: shellScope.openDrawer,
-                      icon: const Icon(Icons.menu_rounded),
-                    )
-                  : null,
-              title: Text(_greetingForHour(l10n, DateTime.now().hour)),
+            SliverAppBar(
+              floating: true,
+              snap: true,
+              titleSpacing: tokens.pagePadding,
+              title: Text(
+                _greetingForHour(l10n, DateTime.now().hour),
+                style: theme.textTheme.headlineSmall,
+              ),
               actions: <Widget>[
                 IconButton(
-                  key: const ValueKey<String>('home_search_shortcut_btn'),
-                  tooltip: l10n.navSearch,
-                  onPressed: () => context.go(AppRoutes.search),
-                  icon: const Icon(Icons.search_rounded),
-                ),
-                IconButton(
-                  key: const ValueKey<String>('home_customize_btn'),
-                  tooltip: l10n.homeCustomizeSections,
-                  onPressed: () {
-                    HapticFeedback.lightImpact();
-                    showModalBottomSheet<void>(
-                      context: context,
-                      isScrollControlled: true,
-                      showDragHandle: true,
-                      builder: (_) => const HomeSectionCustomizerSheet(),
-                    );
-                  },
-                  icon: const Icon(Icons.tune_rounded),
+                  key: const ValueKey<String>('home_settings_btn'),
+                  tooltip: l10n.drawerSettings,
+                  onPressed: () => context.push(AppRoutes.settings),
+                  icon: const Icon(Icons.settings_outlined),
                 ),
               ],
             ),
@@ -179,9 +161,12 @@ class HomeScreen extends ConsumerWidget {
                   sectionId: sectionId,
                   state: state,
                   dataSaver: dataSaver,
+                  usedKeys: usedSectionKeys,
                 ),
               ),
-              const SliverToBoxAdapter(child: SizedBox(height: 24)),
+              const SliverToBoxAdapter(
+                child: SizedBox(height: OrbituneSpacing.xl),
+              ),
             ],
           ],
         ),
@@ -196,6 +181,7 @@ class HomeScreen extends ConsumerWidget {
     required String sectionId,
     required HomeDashboardState state,
     required bool dataSaver,
+    required Set<String> usedKeys,
   }) {
     final tokens = OrbituneDesignTokens.of(context);
 
@@ -292,7 +278,7 @@ class HomeScreen extends ConsumerWidget {
         );
 
       default:
-        final items = state.itemsForSection(sectionId);
+        final items = state.itemsForSection(sectionId, excludeKeys: usedKeys);
         if (items.isEmpty) return const SliverToBoxAdapter();
         return _DiscoveryCarouselSliver(
           title: localizedHomeSectionTitle(l10n, sectionId),
@@ -456,8 +442,12 @@ class _TrackCarouselSliver extends ConsumerWidget {
                   item: item,
                   index: index,
                   dataSaver: dataSaver,
-                  onTap: () =>
-                      YtmItemActions.playTrackWithFeedback(context, ref, track),
+                  onTap: () => YtmItemActions.playQueueWithFeedback(
+                    context,
+                    ref,
+                    tracks,
+                    initialIndex: index,
+                  ),
                   onLongPress: () =>
                       YtmItemActions.showTrackContextSheet(context, ref, track),
                 );
@@ -510,7 +500,12 @@ class _DiscoveryCarouselSliver extends ConsumerWidget {
                   item: item,
                   index: index,
                   dataSaver: dataSaver,
-                  onTap: () => YtmItemActions.openItem(context, ref, item),
+                  onTap: () => YtmItemActions.openItem(
+                    context,
+                    ref,
+                    item,
+                    contextItems: items,
+                  ),
                   onLongPress: item.isPlayable
                       ? () => YtmItemActions.showTrackContextSheet(
                           context,

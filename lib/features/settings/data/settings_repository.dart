@@ -5,6 +5,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:orbitune/core/constants/app_constants.dart';
 import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
+import 'package:orbitune/features/player/presentation/widgets/artwork_image.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -96,6 +97,7 @@ final class SettingsRepository {
         await clearer();
       } else {
         await DefaultCacheManager().emptyCache();
+        await OrbituneArtworkCacheManager.instance.emptyCache();
       }
       _logger.info('Settings', 'Cleared image and temporary caches');
       return const Result.success(null);

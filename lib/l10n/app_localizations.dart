@@ -350,6 +350,90 @@ abstract class AppLocalizations {
   /// **'Adapt colors to your Android 12+ wallpaper'**
   String get settingsDynamicColorSubtitle;
 
+  /// No description provided for @settingsThumbnailQuality.
+  ///
+  /// In en, this message translates to:
+  /// **'Thumbnail quality'**
+  String get settingsThumbnailQuality;
+
+  /// No description provided for @settingsThumbnailLow.
+  ///
+  /// In en, this message translates to:
+  /// **'Low (Data saver)'**
+  String get settingsThumbnailLow;
+
+  /// No description provided for @settingsThumbnailMedium.
+  ///
+  /// In en, this message translates to:
+  /// **'Medium'**
+  String get settingsThumbnailMedium;
+
+  /// No description provided for @settingsThumbnailHigh.
+  ///
+  /// In en, this message translates to:
+  /// **'High'**
+  String get settingsThumbnailHigh;
+
+  /// No description provided for @settingsSectionNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Network & Streaming'**
+  String get settingsSectionNetwork;
+
+  /// No description provided for @settingsSectionDownloads.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloads'**
+  String get settingsSectionDownloads;
+
+  /// No description provided for @settingsSectionLibrary.
+  ///
+  /// In en, this message translates to:
+  /// **'Library & History'**
+  String get settingsSectionLibrary;
+
+  /// No description provided for @settingsSectionStorage.
+  ///
+  /// In en, this message translates to:
+  /// **'Storage & Cache'**
+  String get settingsSectionStorage;
+
+  /// No description provided for @settingsAppearanceSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Theme, dynamic color, thumbnail quality, language'**
+  String get settingsAppearanceSummary;
+
+  /// No description provided for @settingsPlaybackSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio quality, gapless, crossfade, equalizer'**
+  String get settingsPlaybackSummary;
+
+  /// No description provided for @settingsNetworkSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Streaming network mode and buffer profile'**
+  String get settingsNetworkSummary;
+
+  /// No description provided for @settingsDownloadsSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Wi-Fi preference and download folder'**
+  String get settingsDownloadsSummary;
+
+  /// No description provided for @settingsLibrarySummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear playback and search history'**
+  String get settingsLibrarySummary;
+
+  /// No description provided for @settingsStorageSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache management, JSON backup, reset'**
+  String get settingsStorageSummary;
+
   /// No description provided for @settingsLanguage.
   ///
   /// In en, this message translates to:
@@ -1181,7 +1265,7 @@ abstract class AppLocalizations {
   /// No description provided for @homeEmptySubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Search YouTube Music or open Explore to start discovering tracks and building your personal feed.'**
+  /// **'Search Orbitune or open Explore to start discovering tracks and building your personal feed.'**
   String get homeEmptySubtitle;
 
   /// No description provided for @homeOpenExplore.
@@ -1247,7 +1331,7 @@ abstract class AppLocalizations {
   /// No description provided for @searchHint.
   ///
   /// In en, this message translates to:
-  /// **'Search songs, artists, albums, or paste URL…'**
+  /// **'Search songs, artists, albums…'**
   String get searchHint;
 
   /// No description provided for @searchRecentTitle.
@@ -1271,7 +1355,7 @@ abstract class AppLocalizations {
   /// No description provided for @searchUrlDetectedTitle.
   ///
   /// In en, this message translates to:
-  /// **'YouTube Music link detected'**
+  /// **'Orbitune stream link detected'**
   String get searchUrlDetectedTitle;
 
   /// No description provided for @searchUrlOpenAction.
@@ -1283,31 +1367,31 @@ abstract class AppLocalizations {
   /// No description provided for @searchOpenUrlAction.
   ///
   /// In en, this message translates to:
-  /// **'Open YouTube URL'**
+  /// **'Open streaming link'**
   String get searchOpenUrlAction;
 
   /// No description provided for @searchUrlDialogTitle.
   ///
   /// In en, this message translates to:
-  /// **'Open YouTube / YouTube Music URL'**
+  /// **'Open Streaming URL'**
   String get searchUrlDialogTitle;
 
   /// No description provided for @searchUrlDialogHint.
   ///
   /// In en, this message translates to:
-  /// **'https://music.youtube.com/watch?v=...'**
+  /// **'https://orbitune.app/watch?v=... or track link'**
   String get searchUrlDialogHint;
 
   /// No description provided for @searchUrlInvalid.
   ///
   /// In en, this message translates to:
-  /// **'Enter a valid YouTube or YouTube Music link.'**
+  /// **'Enter a valid Orbitune or supported streaming link.'**
   String get searchUrlInvalid;
 
   /// No description provided for @searchBrowseGenresTitle.
   ///
   /// In en, this message translates to:
-  /// **'Browse by genre'**
+  /// **'Browse by Genre'**
   String get searchBrowseGenresTitle;
 
   /// No description provided for @searchResultsTitle.
@@ -2009,7 +2093,7 @@ abstract class AppLocalizations {
   /// No description provided for @downloadsEmptySubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Download authorized direct audio files for offline playback. YouTube Music remains streaming-only.'**
+  /// **'Download authorized direct audio files for offline playback. Online catalog tracks remain streaming-only.'**
   String get downloadsEmptySubtitle;
 
   /// No description provided for @downloadsActiveSection.
@@ -2027,7 +2111,7 @@ abstract class AppLocalizations {
   /// No description provided for @downloadsAuthorizedPolicyHint.
   ///
   /// In en, this message translates to:
-  /// **'Only authorized direct/CC/public-domain audio URLs are permitted. YouTube links are blocked.'**
+  /// **'Only authorized direct/CC/public-domain audio URLs are permitted. Streaming-only catalog links are blocked.'**
   String get downloadsAuthorizedPolicyHint;
 
   /// No description provided for @downloadsTrackTitleHint.

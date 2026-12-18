@@ -116,52 +116,81 @@ final class HomeDashboardState {
               exploreData!.moods.isNotEmpty));
 
   /// Returns items mapped for a canonical section identifier from
-  /// `AppConstants.defaultHomeSectionOrder`.
-  List<YtmDiscoveryItem> itemsForSection(String sectionId) {
-    switch (sectionId) {
-      case 'dailyDiscovery':
+  /// `AppConstants.defaultHomeSectionOrder`, optionally excluding item keys
+  /// already shown in earlier Home sections to avoid duplicate shelves.
+  List<YtmDiscoveryItem> itemsForSection(
+    String sectionId, {
+    Set<String>? excludeKeys,
+  }) {
+    final raw = switch (sectionId) {
+      'dailyDiscovery' => () {
         final combined = <YtmDiscoveryItem>[];
         for (final s in ytmSections) {
           combined.addAll(s.items.take(4));
         }
         return _dedupeItems(combined).take(12).toList(growable: false);
-      case 'trending':
+      }(),
+      'trending' => () {
         final chartSongs =
             exploreData?.charts.trendingSongs ?? const <YtmDiscoveryItem>[];
         if (chartSongs.isNotEmpty) return chartSongs;
         return _itemsWithTag('trending');
-      case 'popularSongs':
+      }(),
+      'popularSongs' => () {
         final tagged = _itemsWithTag('popularSongs');
         if (tagged.isNotEmpty) return tagged;
         return _playableFallback();
-      case 'popularAlbums':
+      }(),
+      'popularAlbums' => () {
         final tagged = _itemsWithTag('popularAlbums');
         if (tagged.isNotEmpty) return tagged;
         return exploreData?.popularAlbums ?? const <YtmDiscoveryItem>[];
-      case 'popularArtists':
+      }(),
+      'popularArtists' => () {
         final fromCharts =
             exploreData?.charts.topArtists ?? const <YtmDiscoveryItem>[];
         if (fromCharts.isNotEmpty) return fromCharts;
         return _itemsOfKind(YtmItemKind.artist);
-      case 'newReleases':
+      }(),
+      'newReleases' => () {
         final releases = exploreData?.newReleases ?? const <YtmDiscoveryItem>[];
         if (releases.isNotEmpty) return releases;
         return _itemsWithTag('newReleases');
-      case 'recommendedPlaylists':
+      }(),
+      'recommendedPlaylists' => () {
         final tagged = _itemsWithTag('recommendedPlaylists');
         if (tagged.isNotEmpty) return tagged;
         return _itemsOfKind(YtmItemKind.playlist);
-      case 'suggestedMusic':
+      }(),
+      'suggestedMusic' => () {
         final tagged = _itemsWithTag('suggestedMusic');
         if (tagged.isNotEmpty) return tagged;
-        return ytmSections.isNotEmpty
-            ? ytmSections.first.items
-            : const <YtmDiscoveryItem>[];
-      case 'chartsPreview':
-        return exploreData?.charts.trendingSongs ?? const <YtmDiscoveryItem>[];
-      default:
+        if (ytmSections.length > 1) {
+          return ytmSections
+              .skip(1)
+              .expand((YtmHomeSection s) => s.items)
+              .toList(growable: false);
+        }
         return const <YtmDiscoveryItem>[];
+      }(),
+      'chartsPreview' =>
+        exploreData?.charts.trendingSongs ?? const <YtmDiscoveryItem>[],
+      _ => const <YtmDiscoveryItem>[],
+    };
+
+    final deduped = _dedupeItems(raw);
+    if (excludeKeys == null) {
+      return deduped;
     }
+
+    final unique = <YtmDiscoveryItem>[];
+    for (final item in deduped) {
+      final key = '${item.kind.name}_${item.id}';
+      if (excludeKeys.add(key)) {
+        unique.add(item);
+      }
+    }
+    return unique;
   }
 
   List<YtmDiscoveryItem> _itemsWithTag(String tag) {

@@ -145,6 +145,53 @@ class AppLocalizationsEs extends AppLocalizations {
       'Adaptar colores al fondo de Android 12+';
 
   @override
+  String get settingsThumbnailQuality => 'Calidad de miniaturas';
+
+  @override
+  String get settingsThumbnailLow => 'Baja (Ahorro)';
+
+  @override
+  String get settingsThumbnailMedium => 'Media';
+
+  @override
+  String get settingsThumbnailHigh => 'Alta';
+
+  @override
+  String get settingsSectionNetwork => 'Red y Transmisión';
+
+  @override
+  String get settingsSectionDownloads => 'Descargas';
+
+  @override
+  String get settingsSectionLibrary => 'Biblioteca e Historial';
+
+  @override
+  String get settingsSectionStorage => 'Almacenamiento y Caché';
+
+  @override
+  String get settingsAppearanceSummary =>
+      'Tema, color dinámico, calidad de miniaturas, idioma';
+
+  @override
+  String get settingsPlaybackSummary =>
+      'Calidad de audio, sin pausas, fundido, ecualizador';
+
+  @override
+  String get settingsNetworkSummary => 'Modo de red y perfil de búfer';
+
+  @override
+  String get settingsDownloadsSummary =>
+      'Preferencia Wi-Fi y carpeta de descargas';
+
+  @override
+  String get settingsLibrarySummary =>
+      'Borrar historial de reproducción y búsqueda';
+
+  @override
+  String get settingsStorageSummary =>
+      'Gestión de caché, copia JSON y restablecimiento';
+
+  @override
   String get settingsLanguage => 'Idioma';
 
   @override
@@ -601,7 +648,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get homeEmptySubtitle =>
-      'Busca en YouTube Music o abre Explorar para descubrir pistas y construir tu inicio.';
+      'Busca en Orbitune o abre Explorar para descubrir pistas y construir tu inicio.';
 
   @override
   String get homeOpenExplore => 'Abrir Explorar';
@@ -635,8 +682,7 @@ class AppLocalizationsEs extends AppLocalizations {
       'No hay listas disponibles para esta categoría ahora.';
 
   @override
-  String get searchHint =>
-      'Busca canciones, artistas, álbumes o pega un enlace…';
+  String get searchHint => 'Busca canciones, artistas, álbumes…';
 
   @override
   String get searchRecentTitle => 'Búsquedas recientes';
@@ -648,23 +694,24 @@ class AppLocalizationsEs extends AppLocalizations {
   String get searchSuggestionsTitle => 'Sugerencias';
 
   @override
-  String get searchUrlDetectedTitle => 'Enlace de YouTube Music detectado';
+  String get searchUrlDetectedTitle => 'Enlace de transmisión detectado';
 
   @override
   String get searchUrlOpenAction => 'Abrir enlace';
 
   @override
-  String get searchOpenUrlAction => 'Abrir enlace de YouTube';
+  String get searchOpenUrlAction => 'Abrir enlace en línea';
 
   @override
-  String get searchUrlDialogTitle => 'Abrir enlace de YouTube / YouTube Music';
+  String get searchUrlDialogTitle => 'Abrir URL de transmisión';
 
   @override
-  String get searchUrlDialogHint => 'https://music.youtube.com/watch?v=...';
+  String get searchUrlDialogHint =>
+      'https://orbitune.app/watch?v=... o enlace de pista';
 
   @override
   String get searchUrlInvalid =>
-      'Introduce un enlace válido de YouTube o YouTube Music.';
+      'Introduce un enlace válido de Orbitune o transmisión compatible.';
 
   @override
   String get searchBrowseGenresTitle => 'Explorar por género';
@@ -1067,7 +1114,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get downloadsEmptySubtitle =>
-      'Descarga archivos de audio autorizados. YouTube Music es solo para reproducción en línea.';
+      'Descarga archivos de audio autorizados. El catálogo en línea es solo para reproducción en línea.';
 
   @override
   String get downloadsActiveSection => 'Cola activa';
@@ -1077,7 +1124,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get downloadsAuthorizedPolicyHint =>
-      'Solo se permiten URLs directas autorizadas o de dominio público. Los enlaces de YouTube están bloqueados.';
+      'Solo se permiten URLs directas autorizadas o de dominio público. Los enlaces de catálogo en línea están bloqueados.';
 
   @override
   String get downloadsTrackTitleHint => 'Título de pista (opcional)';

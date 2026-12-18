@@ -29,6 +29,11 @@ final class RadioRepository {
   final AppLogger _logger;
   final http.Client _httpClient;
 
+  /// Releases the underlying HTTP client.
+  void dispose() {
+    _httpClient.close();
+  }
+
   /// Queries stored radio stations with optional [category], [favoritesOnly],
   /// and text [query] filters.
   Future<Result<List<RadioStation>>> getStations({
@@ -129,7 +134,7 @@ final class RadioRepository {
     if (AppConstants.youtubeHosts.contains(host)) {
       return const Result.failure(
         ValidationFailure(
-          'Use the search or URL resolver for YouTube links rather than Internet Radio.',
+          'Use Orbitune search or URL resolver for streaming links rather than Internet Radio.',
         ),
       );
     }

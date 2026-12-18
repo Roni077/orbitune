@@ -6,6 +6,7 @@ import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/routing/app_routes.dart';
 import 'package:orbitune/core/theme/orbitune_design_tokens.dart';
 import 'package:orbitune/core/widgets/orbitune_empty_state.dart';
+import 'package:orbitune/features/player/domain/playback_state.dart';
 import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/player/presentation/player_providers.dart';
 import 'package:orbitune/features/player/presentation/widgets/artwork_image.dart';
@@ -26,7 +27,17 @@ class QueueScreen extends ConsumerWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final tokens = OrbituneDesignTokens.of(context);
-    final snapshot = ref.watch(playerNotifierProvider);
+    final snapshot = ref.watch(
+      playerNotifierProvider.select(
+        (PlaybackStateSnapshot s) => (
+          queue: s.queue,
+          currentIndex: s.currentIndex,
+          currentTrack: s.currentTrack,
+          playing: s.playing,
+          shuffleEnabled: s.shuffleEnabled,
+        ),
+      ),
+    );
     final notifier = ref.read(playerNotifierProvider.notifier);
     final dataSaver = ref.watch(
       settingsProvider.select(

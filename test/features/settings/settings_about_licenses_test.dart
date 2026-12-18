@@ -68,22 +68,32 @@ void main() {
           findsOneWidget,
         );
 
-        // Switch language to Spanish
+        // Open Appearance -> switch language to Spanish via modal selector
         await tester.tap(
-          find.byKey(const ValueKey<String>('language_dropdown')),
+          find.byKey(const ValueKey<String>('settings_nav_appearance')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('setting_language')),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.text('Español').last);
         await tester.pumpAndSettle();
+        expect(find.text('Apariencia'), findsWidgets);
+
+        // Back to Settings Hub
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
         expect(find.text('Ajustes'), findsWidgets);
 
-        // Scroll to Clear Playback History and confirm
-        final clearPlaybackFinder = find.byKey(
-          const ValueKey<String>('setting_clear_playback'),
+        // Open Library & History -> Clear Playback History and confirm
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_library')),
         );
-        await tester.ensureVisible(clearPlaybackFinder);
         await tester.pumpAndSettle();
-        await tester.tap(clearPlaybackFinder);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('setting_clear_playback')),
+        );
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey<String>('dialog_confirm_btn')),
@@ -91,27 +101,30 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Historial de reproducción borrado.'), findsOneWidget);
 
-        // Scroll to Clear Cache
-        final clearCacheFinder = find.byKey(
-          const ValueKey<String>('setting_clear_cache'),
-        );
-        await tester.ensureVisible(clearCacheFinder);
+        // Back to Settings Hub -> Open Storage & Cache -> Clear Cache & Reset Settings
+        await tester.tap(find.byType(BackButton));
         await tester.pumpAndSettle();
-        await tester.tap(clearCacheFinder);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_storage')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('setting_clear_cache')),
+        );
         await tester.pumpAndSettle();
         expect(find.text('Caché liberada.'), findsOneWidget);
 
-        // Scroll to Reset Settings and confirm (restores English/system)
-        final resetFinder = find.byKey(
-          const ValueKey<String>('setting_reset_settings'),
+        await tester.tap(
+          find.byKey(const ValueKey<String>('setting_reset_settings')),
         );
-        await tester.ensureVisible(resetFinder);
-        await tester.pumpAndSettle();
-        await tester.tap(resetFinder);
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey<String>('dialog_confirm_btn')),
         );
+        await tester.pumpAndSettle();
+
+        // Back to Settings Hub and verify English restored
+        await tester.tap(find.byType(BackButton));
         await tester.pumpAndSettle();
         expect(find.text('Settings'), findsWidgets);
 
@@ -154,6 +167,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Space Grotesk Font (SIL OFL 1.1)'), findsOneWidget);
         expect(find.text('orbitune (Application)'), findsNothing);
+
+        // Tap license entry to open simplified license dialog
+        await tester.tap(find.text('Space Grotesk Font (SIL OFL 1.1)'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOneWidget);
       },
     );
   });

@@ -351,7 +351,7 @@ class SearchNotifier extends Notifier<SearchState> {
     final uri = Uri.tryParse(rawUrl.trim());
     if (uri == null) {
       return const Result.failure(
-        ValidationFailure('Enter a valid YouTube or YouTube Music link.'),
+        ValidationFailure('Enter a valid Orbitune or supported streaming link.'),
       );
     }
     return ref.read(youtubeMusicRepositoryProvider).resolveUrl(uri);

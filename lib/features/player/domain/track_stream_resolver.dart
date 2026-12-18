@@ -34,7 +34,7 @@ final class ResolvedTrackSource {
   final bool isCacheable;
 }
 
-/// Optional delegate resolved in Phase 3 for lazy YouTube Music stream lookup.
+/// Optional delegate resolved in Phase 3 for lazy stream lookup.
 typedef YouTubeStreamResolverDelegate =
     Future<Result<ResolvedTrackSource>> Function(
       Track track,
@@ -49,7 +49,12 @@ abstract interface class TrackStreamResolver {
     Track track, {
     required AudioQualityPreference quality,
     required StreamingNetworkMode networkMode,
+    bool forceRefresh = false,
   });
+
+  /// Invalidates any cached stream URL for [trackId] so the next resolution
+  /// fetches a fresh URL.
+  void invalidate(String trackId) {}
 }
 
 /// Default Phase 2 [TrackStreamResolver] supporting local files, downloaded
@@ -60,16 +65,24 @@ final class DefaultTrackStreamResolver implements TrackStreamResolver {
   const DefaultTrackStreamResolver({
     required this._connectivityService,
     this._youTubeDelegate,
+    this._onInvalidateTrack,
   });
 
   final NetworkConnectivityService _connectivityService;
   final YouTubeStreamResolverDelegate? _youTubeDelegate;
+  final void Function(String trackId)? _onInvalidateTrack;
+
+  @override
+  void invalidate(String trackId) {
+    _onInvalidateTrack?.call(trackId);
+  }
 
   @override
   Future<Result<ResolvedTrackSource>> resolve(
     Track track, {
     required AudioQualityPreference quality,
     required StreamingNetworkMode networkMode,
+    bool forceRefresh = false,
   }) async {
     switch (track.sourceType) {
       case TrackSourceType.local:
@@ -83,6 +96,7 @@ final class DefaultTrackStreamResolver implements TrackStreamResolver {
           track,
           quality: quality,
           networkMode: networkMode,
+          forceRefresh: forceRefresh,
         );
     }
   }
@@ -183,6 +197,7 @@ final class DefaultTrackStreamResolver implements TrackStreamResolver {
     Track track, {
     required AudioQualityPreference quality,
     required StreamingNetworkMode networkMode,
+    bool forceRefresh = false,
   }) async {
     final policyCheck = await _connectivityService.checkStreamingAllowed(
       networkMode,
@@ -197,10 +212,11 @@ final class DefaultTrackStreamResolver implements TrackStreamResolver {
         : quality;
 
     final existingUri = track.streamUri;
-    if (existingUri != null && existingUri.isNotEmpty) {
+    if (!forceRefresh && existingUri != null && existingUri.isNotEmpty) {
       final uri = Uri.tryParse(existingUri);
       if (uri != null &&
-          StreamingFormatDetector.isSupportedRemoteScheme(uri.scheme)) {
+          StreamingFormatDetector.isSupportedRemoteScheme(uri.scheme) &&
+          !_isUriExpired(uri)) {
         final codec = StreamingFormatDetector.detectFromUri(
           uri,
           fallback: track.codec,
@@ -220,14 +236,29 @@ final class DefaultTrackStreamResolver implements TrackStreamResolver {
 
     final delegate = _youTubeDelegate;
     if (delegate != null) {
+      if (forceRefresh) {
+        invalidate(track.id);
+        if (track.externalId != null && track.externalId!.isNotEmpty) {
+          invalidate(track.externalId!);
+        }
+      }
       return delegate(track, effectiveQuality);
     }
 
     return const Result.failure(
       StreamUnavailableFailure(
-        'YouTube Music stream resolution activates in Phase 3.',
+        'Online stream resolver is not available.',
         reason: StreamFailureReason.noAudioStream,
       ),
     );
+  }
+
+  bool _isUriExpired(Uri uri) {
+    final raw = uri.queryParameters['expire'];
+    if (raw == null || raw.isEmpty) return false;
+    final seconds = int.tryParse(raw);
+    if (seconds == null || seconds <= 0) return false;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    return nowMs >= (seconds * 1000) - 60000;
   }
 }

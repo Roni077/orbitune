@@ -5,7 +5,6 @@ import 'package:go_router/go_router.dart';
 import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/routing/app_routes.dart';
 import 'package:orbitune/core/theme/orbitune_design_tokens.dart';
-import 'package:orbitune/core/widgets/orbitune_shell_scaffold.dart';
 import 'package:orbitune/core/widgets/orbitune_shimmer.dart';
 import 'package:orbitune/features/search/presentation/search_providers.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
@@ -85,19 +84,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             s.streamingNetworkMode == StreamingNetworkMode.dataSaver,
       ),
     );
-    final shellScope = OrbituneShellScope.maybeOf(context);
     final hasQuery = state.query.trim().isNotEmpty;
 
     return Scaffold(
       key: const ValueKey<String>('search_screen'),
       appBar: AppBar(
-        leading: shellScope != null
-            ? IconButton(
-                tooltip: l10n.navMenuSemantic,
-                onPressed: shellScope.openDrawer,
-                icon: const Icon(Icons.menu_rounded),
-              )
-            : null,
+        titleSpacing: tokens.pagePadding,
         title: Text(l10n.navSearch),
         actions: <Widget>[
           IconButton(
@@ -302,7 +294,12 @@ class _InstantSearchView extends ConsumerWidget {
                 (YtmDiscoveryItem item) => YtmMediaTile(
                   item: item,
                   dataSaver: dataSaver,
-                  onTap: () => YtmItemActions.openItem(context, ref, item),
+                  onTap: () => YtmItemActions.openItem(
+                    context,
+                    ref,
+                    item,
+                    contextItems: instantItems,
+                  ),
                   onMorePressed: item.isPlayable
                       ? () => YtmItemActions.showTrackContextSheet(
                           context,
@@ -388,7 +385,7 @@ class _IdleSearchView extends StatelessWidget {
                 .map(
                   (String genre) => ActionChip(
                     key: ValueKey<String>('search_genre_chip_$genre'),
-                    avatar: const Icon(Icons.music_note_rounded, size: 18),
+                    avatar: Icon(_iconForGenre(genre), size: 18),
                     label: Text(genre),
                     onPressed: () {
                       HapticFeedback.lightImpact();
@@ -402,6 +399,18 @@ class _IdleSearchView extends StatelessWidget {
       ],
     );
   }
+
+  IconData _iconForGenre(String genre) => switch (genre.toLowerCase()) {
+    'pop' => Icons.star_rounded,
+    'rock' => Icons.electric_bolt_rounded,
+    'hip-hop' => Icons.mic_rounded,
+    'electronic' => Icons.graphic_eq_rounded,
+    'jazz' => Icons.nightlife_rounded,
+    'classical' => Icons.piano_rounded,
+    'lo-fi' => Icons.headphones_rounded,
+    'ambient' => Icons.spa_rounded,
+    _ => Icons.music_note_rounded,
+  };
 }
 
 class _OpenYouTubeUrlDialog extends ConsumerStatefulWidget {

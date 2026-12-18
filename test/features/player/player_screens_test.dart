@@ -149,6 +149,20 @@ void main() {
           findsOneWidget,
         );
 
+        // Mini-player exposes Previous, Play/Pause, and Next controls.
+        expect(
+          find.byKey(const ValueKey<String>('mini_player_previous')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('mini_player_play_pause')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('mini_player_next')),
+          findsOneWidget,
+        );
+
         // Toggle pause via mini-player
         await tester.tap(
           find.byKey(const ValueKey<String>('mini_player_play_pause')),
@@ -162,6 +176,13 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 300));
         expect(env.handler.currentSnapshot.currentTrack?.id, 's2');
+
+        // Skip previous via mini-player
+        await tester.tap(
+          find.byKey(const ValueKey<String>('mini_player_previous')),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(env.handler.currentSnapshot.currentTrack?.id, 's1');
 
         // Tap mini-player to open Now Playing
         await tester.tap(
@@ -216,6 +237,14 @@ void main() {
 
         expect(find.text('FLAC'), findsOneWidget);
         expect(find.text('Celestial Ensemble'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('now_playing_seek_backward')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('now_playing_seek_forward')),
+          findsNothing,
+        );
 
         await tester.tap(
           find.byKey(const ValueKey<String>('now_playing_shuffle')),

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:orbitune/core/constants/app_constants.dart';
 import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
@@ -10,6 +11,33 @@ import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
 import 'package:orbitune/features/youtube_music/domain/ytm_models.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+
+/// Custom [YoutubeHttpClient] configuring explicit TCP connect timeouts,
+/// per-request read timeouts, automatic decompression, and redirect limits.
+final class OrbituneYoutubeHttpClient extends YoutubeHttpClient {
+  /// Creates an [OrbituneYoutubeHttpClient].
+  OrbituneYoutubeHttpClient({
+    Duration connectTimeout = const Duration(seconds: 6),
+    this.requestTimeout = AppConstants.streamRequestTimeout,
+  }) : super(
+         IOClient(
+           HttpClient()
+             ..connectionTimeout = connectTimeout
+             ..idleTimeout = const Duration(seconds: 15)
+             ..autoUncompress = true,
+         ),
+       );
+
+  /// Maximum duration allowed per HTTP request.
+  final Duration requestTimeout;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    request.followRedirects = true;
+    request.maxRedirects = 5;
+    return super.send(request).timeout(requestTimeout);
+  }
+}
 
 /// Candidate playable audio stream returned by [YtStreamManifestClient].
 final class YtAudioCandidate {
@@ -55,11 +83,13 @@ abstract interface class YtStreamManifestClient {
   void close();
 }
 
-/// Production implementation backed by `youtube_explode_dart`'s [YoutubeExplode].
+/// Production implementation backed by `youtube_explode_dart`'s [YoutubeExplode]
+/// with bounded socket/read timeouts and client User-Agent header forwarding.
 final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
   /// Creates a [YoutubeExplodeStreamClient].
   YoutubeExplodeStreamClient({YoutubeExplode? explode})
-    : _explode = explode ?? YoutubeExplode();
+    : _explode =
+          explode ?? YoutubeExplode(httpClient: OrbituneYoutubeHttpClient());
 
   final YoutubeExplode _explode;
 
@@ -75,8 +105,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
           ytClients: <YoutubeApiClient>[client],
           requireWatchPage: requireWatchPage,
         )
-        .timeout(AppConstants.streamConnectTimeout);
+        .timeout(AppConstants.streamRequestTimeout);
 
+    final clientHeaders = _headersForClient(client);
     final candidates = <YtAudioCandidate>[];
     for (final AudioOnlyStreamInfo info in manifest.audioOnly) {
       final bitrateKbps = (info.bitrate.bitsPerSecond / 1000).round();
@@ -91,6 +122,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
           codec: codec,
           bitrateKbps: bitrateKbps,
           isHls: false,
+          headers: clientHeaders,
         ),
       );
     }
@@ -104,12 +136,33 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
             codec: AudioCodec.hls,
             bitrateKbps: bitrateKbps,
             isHls: true,
+            headers: clientHeaders,
           ),
         );
       }
     }
 
     return candidates;
+  }
+
+  Map<String, String> _headersForClient(YoutubeApiClient client) {
+    final ctx = client.payload['context'];
+    String? ua;
+    if (ctx is Map) {
+      final innerClient = ctx['client'];
+      if (innerClient is Map) {
+        final rawUa = innerClient['userAgent'];
+        if (rawUa is String && rawUa.trim().isNotEmpty) {
+          ua = rawUa.trim();
+        }
+      }
+    }
+    return <String, String>{
+      'User-Agent':
+          ua ??
+          YoutubeHttpClient.defaultHeaders['user-agent'] ??
+          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36',
+    };
   }
 
   @override
@@ -157,9 +210,10 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
 /// Ordered fallback client profile entry.
 typedef YtClientProfile = ({String name, YoutubeApiClient client});
 
-/// Lazily resolves playable YouTube audio streams at play/queue time using
-/// multi-client fallbacks (`androidVr -> ios -> tv -> safari`), exponential
-/// backoff retry, URL expiry caching, and exhaustive sealed error mapping.
+/// Lazily resolves playable audio streams at play/queue time using
+/// multi-client fallbacks (`androidSdkless -> androidVr -> ios -> tv`),
+/// exponential backoff retry, request deduplication, URL expiry caching, and
+/// exhaustive sealed error mapping.
 final class YtStreamResolver {
   /// Creates a [YtStreamResolver].
   YtStreamResolver({
@@ -173,10 +227,10 @@ final class YtStreamResolver {
        _profiles =
            clientProfiles ??
            <YtClientProfile>[
+             (name: 'androidSdkless', client: YoutubeApiClient.androidSdkless),
              (name: 'androidVr', client: YoutubeApiClient.androidVr),
              (name: 'ios', client: YoutubeApiClient.ios),
              (name: 'tv', client: YoutubeApiClient.tv),
-             (name: 'safari', client: YoutubeApiClient.safari),
            ];
 
   final YtStreamManifestClient _client;
@@ -187,35 +241,77 @@ final class YtStreamResolver {
 
   final Map<String, YtmPlayableStream> _streamCache =
       <String, YtmPlayableStream>{};
+  final Map<String, Future<Result<YtmPlayableStream>>> _inFlight =
+      <String, Future<Result<YtmPlayableStream>>>{};
 
   static const List<Duration> _retryBackoff = <Duration>[
     Duration(milliseconds: 350),
-    Duration(milliseconds: 700),
   ];
 
   /// Resolves a playable audio stream for [videoId] honoring [quality].
+  ///
+  /// Set [forceRefresh] to bypass any cached stream URL (e.g., after HTTP 403).
   Future<Result<YtmPlayableStream>> resolvePlayableStream(
     String videoId, {
     required AudioQualityPreference quality,
+    bool forceRefresh = false,
   }) async {
     final trimmedId = videoId.trim();
     if (trimmedId.isEmpty) {
       return const Result.failure(
-        ValidationFailure('Missing YouTube video identifier.'),
+        ValidationFailure('Missing stream track identifier.'),
       );
     }
 
     final cacheKey = '${trimmedId}_${quality.name}';
-    final nowMs = _clock().millisecondsSinceEpoch;
-    final cached = _streamCache[cacheKey];
-    if (cached != null &&
-        !cached.isExpiredAt(
-          nowMs,
-          safetyMargin: AppConstants.streamUrlSafetyMargin,
-        )) {
-      return Result.success(cached);
+    if (forceRefresh) {
+      _streamCache.remove(cacheKey);
+    } else {
+      final nowMs = _clock().millisecondsSinceEpoch;
+      final cached = _streamCache[cacheKey];
+      if (cached != null &&
+          !cached.isExpiredAt(
+            nowMs,
+            safetyMargin: AppConstants.streamUrlSafetyMargin,
+          )) {
+        return Result.success(cached);
+      }
     }
 
+    final existing = _inFlight[cacheKey];
+    if (existing != null) {
+      return existing;
+    }
+
+    final future = _resolveAcrossProfiles(
+      trimmedId,
+      cacheKey: cacheKey,
+      quality: quality,
+    );
+    _inFlight[cacheKey] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlight[cacheKey], future)) {
+        _inFlight.remove(cacheKey);
+      }
+    }
+  }
+
+  /// Invalidates cached stream URLs for [videoId] across all quality tiers.
+  void invalidate(String videoId) {
+    final trimmedId = videoId.trim();
+    if (trimmedId.isEmpty) return;
+    _streamCache.removeWhere(
+      (String key, _) => key.startsWith('${trimmedId}_'),
+    );
+  }
+
+  Future<Result<YtmPlayableStream>> _resolveAcrossProfiles(
+    String trimmedId, {
+    required String cacheKey,
+    required AudioQualityPreference quality,
+  }) async {
     AppFailure? lastFailure;
 
     for (final profile in _profiles) {
@@ -238,7 +334,9 @@ final class YtStreamResolver {
             'Client ${profile.name} failed for $trimmedId: ${failure.message}',
           );
           if (failure is StreamUnavailableFailure &&
-              failure.reason == StreamFailureReason.deleted) {
+              (failure.reason == StreamFailureReason.deleted ||
+                  failure.reason == StreamFailureReason.ageRestricted ||
+                  failure.reason == StreamFailureReason.regionRestricted)) {
             return Result.failure(failure);
           }
       }
@@ -454,7 +552,7 @@ final class YtStreamResolver {
         error is RangeError ||
         error is SearchItemSectionException) {
       return StreamUnavailableFailure(
-        'YouTube page format changed while reading stream metadata.',
+        'Streaming source metadata changed while reading stream.',
         reason: StreamFailureReason.interfaceChanged,
         cause: error,
       );

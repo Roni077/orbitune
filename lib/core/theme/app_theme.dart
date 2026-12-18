@@ -237,6 +237,7 @@ abstract final class AppTheme {
   static ThemeData light({
     ColorScheme? dynamicScheme,
     bool useDynamicColor = true,
+    ThumbnailQualityPreference thumbnailQuality = ThumbnailQualityPreference.high,
   }) {
     final scheme = useDynamicColor && dynamicScheme != null
         ? dynamicScheme
@@ -255,7 +256,8 @@ abstract final class AppTheme {
         defaultRadius: 16,
         cardRadius: 16,
         bottomSheetRadius: 28,
-        dialogRadius: 24,
+        dialogRadius: 28,
+        popupMenuRadius: 16,
         navigationBarSelectedLabelSchemeColor: SchemeColor.primary,
         navigationBarIndicatorSchemeColor: SchemeColor.primaryContainer,
         navigationRailIndicatorSchemeColor: SchemeColor.primaryContainer,
@@ -263,10 +265,15 @@ abstract final class AppTheme {
         inputDecoratorRadius: 16,
       ),
     ).copyWith(
+      popupMenuTheme: _buildPopupMenuTheme(scheme),
+      dialogTheme: _buildDialogTheme(scheme, textTheme),
+      menuTheme: _buildMenuTheme(scheme),
+      dropdownMenuTheme: _buildDropdownMenuTheme(scheme),
       extensions: <ThemeExtension<dynamic>>[
         OrbituneDesignTokens.lightDefaults.copyWith(
           playAccent: scheme.secondary,
           onPlayAccent: scheme.onSecondary,
+          thumbnailQuality: thumbnailQuality,
         ),
       ],
       pageTransitionsTheme: _pageTransitionsTheme,
@@ -278,6 +285,7 @@ abstract final class AppTheme {
     required bool amoled,
     ColorScheme? dynamicScheme,
     bool useDynamicColor = true,
+    ThumbnailQualityPreference thumbnailQuality = ThumbnailQualityPreference.high,
   }) {
     final baseScheme = amoled ? amoledDarkScheme : obsidianDarkScheme;
     final ColorScheme scheme;
@@ -311,7 +319,8 @@ abstract final class AppTheme {
         defaultRadius: 16,
         cardRadius: 16,
         bottomSheetRadius: 28,
-        dialogRadius: 24,
+        dialogRadius: 28,
+        popupMenuRadius: 16,
         navigationBarSelectedLabelSchemeColor: SchemeColor.primary,
         navigationBarIndicatorSchemeColor: SchemeColor.primaryContainer,
         navigationRailIndicatorSchemeColor: SchemeColor.primaryContainer,
@@ -319,6 +328,10 @@ abstract final class AppTheme {
         inputDecoratorRadius: 16,
       ),
     ).copyWith(
+      popupMenuTheme: _buildPopupMenuTheme(scheme),
+      dialogTheme: _buildDialogTheme(scheme, textTheme),
+      menuTheme: _buildMenuTheme(scheme),
+      dropdownMenuTheme: _buildDropdownMenuTheme(scheme),
       extensions: <ThemeExtension<dynamic>>[
         OrbituneDesignTokens.darkDefaults.copyWith(
           playAccent: scheme.secondary,
@@ -326,11 +339,67 @@ abstract final class AppTheme {
           amoledBorder: amoled
               ? const Color(0xFF26263A)
               : scheme.outlineVariant,
+          thumbnailQuality: thumbnailQuality,
         ),
       ],
       pageTransitionsTheme: _pageTransitionsTheme,
     );
   }
+
+  static PopupMenuThemeData _buildPopupMenuTheme(ColorScheme scheme) =>
+      PopupMenuThemeData(
+        color: scheme.surfaceContainerHigh,
+        surfaceTintColor: Colors.transparent,
+        elevation: 3,
+        position: PopupMenuPosition.under,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(
+            color: scheme.outlineVariant.withValues(alpha: 0.35),
+          ),
+        ),
+      );
+
+  static DialogThemeData _buildDialogTheme(
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) => DialogThemeData(
+    backgroundColor: scheme.surfaceContainerHigh,
+    surfaceTintColor: Colors.transparent,
+    elevation: 6,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+    titleTextStyle: textTheme.headlineSmall,
+    contentTextStyle: textTheme.bodyMedium?.copyWith(
+      color: scheme.onSurfaceVariant,
+    ),
+    actionsPadding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
+    insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+  );
+
+  static MenuThemeData _buildMenuTheme(ColorScheme scheme) => MenuThemeData(
+    style: MenuStyle(
+      backgroundColor: WidgetStatePropertyAll<Color>(scheme.surfaceContainerHigh),
+      surfaceTintColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
+      shape: WidgetStatePropertyAll<OutlinedBorder>(
+        RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      ),
+    ),
+  );
+
+  static DropdownMenuThemeData _buildDropdownMenuTheme(ColorScheme scheme) =>
+      DropdownMenuThemeData(
+        menuStyle: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll<Color>(
+            scheme.surfaceContainerHigh,
+          ),
+          surfaceTintColor: const WidgetStatePropertyAll<Color>(
+            Colors.transparent,
+          ),
+          shape: WidgetStatePropertyAll<OutlinedBorder>(
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          ),
+        ),
+      );
 
   static const PageTransitionsTheme _pageTransitionsTheme =
       PageTransitionsTheme(

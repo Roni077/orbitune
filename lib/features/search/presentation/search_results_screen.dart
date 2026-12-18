@@ -209,14 +209,21 @@ class _SearchResultsScreenState extends ConsumerState<SearchResultsScreen> {
                         onAction: () => notifier.clearFilters(),
                       )
                     : ListView.builder(
+                        padding: const EdgeInsets.only(
+                          bottom: OrbituneSpacing.xl,
+                        ),
                         itemCount: items.length,
                         itemBuilder: (BuildContext context, int index) {
                           final item = items[index];
                           return YtmMediaTile(
                             item: item,
                             dataSaver: dataSaver,
-                            onTap: () =>
-                                YtmItemActions.openItem(context, ref, item),
+                            onTap: () => YtmItemActions.openItem(
+                              context,
+                              ref,
+                              item,
+                              contextItems: items,
+                            ),
                             onLongPress: item.isPlayable
                                 ? () => YtmItemActions.showTrackContextSheet(
                                     context,

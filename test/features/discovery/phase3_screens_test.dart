@@ -397,15 +397,37 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('Midnight Horizon'), findsWidgets);
+        expect(
+          find.byKey(const ValueKey<String>('home_search_shortcut_btn')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('home_customize_btn')),
+          findsNothing,
+        );
 
         await tester.tap(
-          find.byKey(const ValueKey<String>('home_customize_btn')),
+          find.byKey(const ValueKey<String>('home_settings_btn')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_appearance')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('setting_customize_home')),
         );
         await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey<String>('home_reset_sections_btn')),
           findsOneWidget,
         );
+        Navigator.of(
+          tester.element(
+            find.byKey(const ValueKey<String>('home_reset_sections_btn')),
+          ),
+        ).pop();
+        await tester.pumpAndSettle();
 
         await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
       },
@@ -467,6 +489,11 @@ void main() {
           scrollable: find.byType(Scrollable).first,
         );
         expect(find.text('Electronic'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.text('Focus'),
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
         expect(find.text('Focus'), findsOneWidget);
       },
     );

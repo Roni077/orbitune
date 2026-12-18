@@ -156,6 +156,10 @@ class _LocalMusicScreenState extends ConsumerState<LocalMusicScreen> {
                       DropdownButton<LocalTrackSort>(
                         key: const ValueKey<String>('local_sort_dropdown'),
                         value: sort,
+                        borderRadius: BorderRadius.circular(tokens.popupRadius),
+                        dropdownColor: Theme.of(
+                          context,
+                        ).colorScheme.surfaceContainerHigh,
                         underline: const SizedBox.shrink(),
                         onChanged: (LocalTrackSort? next) {
                           if (next != null) {

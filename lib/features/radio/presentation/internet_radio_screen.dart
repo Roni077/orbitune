@@ -54,7 +54,8 @@ class InternetRadioScreen extends ConsumerWidget {
       ),
       body: CustomScrollView(
         slivers: <Widget>[
-          SliverAppBar.large(
+          SliverAppBar(
+            pinned: true,
             title: Text(l10n.radioTitle),
             actions: <Widget>[
               IconButton(
@@ -213,9 +214,7 @@ class InternetRadioScreen extends ConsumerWidget {
                     subtitle: hasFilter
                         ? l10n.radioNoMatchesSubtitle
                         : l10n.radioEmptySubtitle,
-                    actionLabel: hasFilter
-                        ? l10n.radioClearFilters
-                        : l10n.radioAddStation,
+                    actionLabel: hasFilter ? l10n.radioClearFilters : null,
                     onAction: hasFilter
                         ? () {
                             notifier.setFilter(
@@ -224,7 +223,7 @@ class InternetRadioScreen extends ConsumerWidget {
                             );
                             notifier.setSearchQuery('');
                           }
-                        : () => _showStationEditorDialog(context, ref),
+                        : null,
                   ),
                 );
               }
@@ -640,7 +639,6 @@ class _RadioStationDialogState extends State<_RadioStationDialog> {
               controller: _nameController,
               decoration: InputDecoration(
                 labelText: l10n.radioStationNameHint,
-                border: const OutlineInputBorder(),
               ),
             ),
             const SizedBox(height: 10),
@@ -650,7 +648,6 @@ class _RadioStationDialogState extends State<_RadioStationDialog> {
               keyboardType: TextInputType.url,
               decoration: InputDecoration(
                 labelText: l10n.radioStationUrlHint,
-                border: const OutlineInputBorder(),
               ),
             ),
             const SizedBox(height: 10),
@@ -659,7 +656,6 @@ class _RadioStationDialogState extends State<_RadioStationDialog> {
               controller: _categoryController,
               decoration: InputDecoration(
                 labelText: l10n.radioStationCategoryHint,
-                border: const OutlineInputBorder(),
               ),
             ),
             const SizedBox(height: 10),
@@ -667,7 +663,6 @@ class _RadioStationDialogState extends State<_RadioStationDialog> {
               controller: _countryController,
               decoration: InputDecoration(
                 labelText: l10n.radioStationCountryHint,
-                border: const OutlineInputBorder(),
               ),
             ),
             const SizedBox(height: 10),
@@ -676,7 +671,6 @@ class _RadioStationDialogState extends State<_RadioStationDialog> {
               keyboardType: TextInputType.url,
               decoration: InputDecoration(
                 labelText: l10n.radioStationArtworkHint,
-                border: const OutlineInputBorder(),
               ),
             ),
           ],

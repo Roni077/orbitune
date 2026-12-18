@@ -52,8 +52,14 @@ abstract final class AppConstants {
   /// Step duration in seconds for quick forward and backward seeking.
   static const int seekStepSeconds = 10;
 
-  /// Network timeout applied when resolving or probing remote audio streams.
+  /// Network timeout applied when resolving or probing remote metadata/streams.
   static const Duration streamConnectTimeout = Duration(seconds: 15);
+
+  /// Per-HTTP-request socket/read timeout used during stream manifest extraction.
+  static const Duration streamRequestTimeout = Duration(seconds: 8);
+
+  /// Total ceiling allowed across multi-client audio stream fallback resolution.
+  static const Duration streamResolutionTimeout = Duration(seconds: 24);
 
   /// Maximum automatic reconnection attempts for interrupted remote streams.
   static const int maxReconnectAttempts = 3;

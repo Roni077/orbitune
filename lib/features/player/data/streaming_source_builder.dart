@@ -51,6 +51,10 @@ final class StreamingSourceBuilder {
     };
   }
 
+  /// Invalidates any partial/corrupt progressive cache file for [trackId].
+  Future<void> invalidateCache(String trackId) =>
+      _cacheManager.invalidateTrack(trackId);
+
   /// Creates an [AudioSource] for [track] and its [resolved] URI, enabling
   /// bounded progressive caching when supported and configured.
   Future<AudioSource> buildAudioSource({

@@ -36,7 +36,9 @@ class OrbituneMiniPlayer extends ConsumerWidget {
           isBuffering: s.isBuffering,
           isReconnecting: s.isReconnecting,
           reconnectAttempt: s.reconnectAttempt,
+          hasPrevious: s.hasPrevious,
           hasNext: s.hasNext,
+          hasFailure: s.activeFailure != null,
           liveStreamTitle: s.liveStreamTitle,
         ),
       ),
@@ -105,7 +107,7 @@ class OrbituneMiniPlayer extends ConsumerWidget {
                 Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
-                    vertical: 8,
+                    vertical: 6,
                   ),
                   child: Row(
                     children: <Widget>[
@@ -116,7 +118,7 @@ class OrbituneMiniPlayer extends ConsumerWidget {
                         borderRadius: tokens.artworkRadius,
                         dataSaver: dataSaver,
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -136,18 +138,23 @@ class OrbituneMiniPlayer extends ConsumerWidget {
                                     )
                                   : (header.isBuffering
                                         ? l10n.playerBuffering
-                                        : ((track.isLiveStream &&
-                                                  header.liveStreamTitle !=
-                                                      null &&
-                                                  header
-                                                      .liveStreamTitle!
-                                                      .isNotEmpty)
-                                              ? header.liveStreamTitle!
-                                              : track.artist)),
+                                        : (header.hasFailure
+                                              ? l10n.errorRetry
+                                              : ((track.isLiveStream &&
+                                                        header
+                                                                .liveStreamTitle !=
+                                                            null &&
+                                                        header
+                                                            .liveStreamTitle!
+                                                            .isNotEmpty)
+                                                    ? header.liveStreamTitle!
+                                                    : track.artist))),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
+                                color: header.hasFailure
+                                    ? scheme.error
+                                    : scheme.onSurfaceVariant,
                               ),
                             ),
                           ],
@@ -155,33 +162,71 @@ class OrbituneMiniPlayer extends ConsumerWidget {
                       ),
                       const SizedBox(width: 4),
                       IconButton(
+                        key: const ValueKey<String>('mini_player_previous'),
+                        constraints: const BoxConstraints(
+                          minWidth: 40,
+                          minHeight: 44,
+                        ),
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        tooltip: l10n.playerPrevious,
+                        onPressed: header.hasPrevious
+                            ? () {
+                                HapticFeedback.lightImpact();
+                                ref
+                                    .read(playerNotifierProvider.notifier)
+                                    .skipPrevious();
+                              }
+                            : null,
+                        icon: const Icon(Icons.skip_previous_rounded, size: 24),
+                      ),
+                      IconButton(
                         key: const ValueKey<String>('mini_player_play_pause'),
                         constraints: const BoxConstraints(
-                          minWidth: 48,
-                          minHeight: 48,
+                          minWidth: 42,
+                          minHeight: 44,
                         ),
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
                         tooltip: header.playing
                             ? l10n.playerPause
                             : l10n.playerPlay,
                         onPressed: () {
                           HapticFeedback.lightImpact();
-                          ref
-                              .read(playerNotifierProvider.notifier)
-                              .togglePlayPause();
+                          if (header.hasFailure) {
+                            ref
+                                .read(playerNotifierProvider.notifier)
+                                .retryPlayback();
+                          } else {
+                            ref
+                                .read(playerNotifierProvider.notifier)
+                                .togglePlayPause();
+                          }
                         },
-                        icon: Icon(
-                          header.playing
-                              ? Icons.pause_rounded
-                              : Icons.play_arrow_rounded,
-                          size: 28,
-                        ),
+                        icon: header.isBuffering
+                            ? SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.2,
+                                  color: scheme.primary,
+                                ),
+                              )
+                            : Icon(
+                                header.playing
+                                    ? Icons.pause_rounded
+                                    : Icons.play_arrow_rounded,
+                                size: 28,
+                              ),
                       ),
                       IconButton(
                         key: const ValueKey<String>('mini_player_next'),
                         constraints: const BoxConstraints(
-                          minWidth: 48,
-                          minHeight: 48,
+                          minWidth: 40,
+                          minHeight: 44,
                         ),
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
                         tooltip: l10n.playerNext,
                         onPressed: header.hasNext
                             ? () {
@@ -191,7 +236,7 @@ class OrbituneMiniPlayer extends ConsumerWidget {
                                     .skipNext();
                               }
                             : null,
-                        icon: const Icon(Icons.skip_next_rounded, size: 26),
+                        icon: const Icon(Icons.skip_next_rounded, size: 24),
                       ),
                     ],
                   ),

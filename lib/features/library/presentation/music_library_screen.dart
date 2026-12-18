@@ -12,7 +12,6 @@ import 'package:orbitune/core/theme/orbitune_design_tokens.dart';
 import 'package:orbitune/core/widgets/orbitune_animated_card.dart';
 import 'package:orbitune/core/widgets/orbitune_empty_state.dart';
 import 'package:orbitune/core/widgets/orbitune_error_state.dart';
-import 'package:orbitune/core/widgets/orbitune_shell_scaffold.dart';
 import 'package:orbitune/core/widgets/orbitune_shimmer.dart';
 import 'package:orbitune/features/details/presentation/details_providers.dart';
 import 'package:orbitune/features/library/domain/library_models.dart';
@@ -51,7 +50,6 @@ class _MusicLibraryScreenState extends ConsumerState<MusicLibraryScreen> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final tokens = OrbituneDesignTokens.of(context);
-    final shellScope = OrbituneShellScope.maybeOf(context);
     final dataSaver = ref.watch(
       settingsProvider.select(
         (AppSettings s) =>
@@ -72,15 +70,9 @@ class _MusicLibraryScreenState extends ConsumerState<MusicLibraryScreen> {
       key: const ValueKey<String>('music_library_screen'),
       body: CustomScrollView(
         slivers: <Widget>[
-          SliverAppBar.large(
-            leading: shellScope != null
-                ? IconButton(
-                    key: const ValueKey<String>('library_drawer_button'),
-                    tooltip: l10n.navMenuSemantic,
-                    onPressed: shellScope.openDrawer,
-                    icon: const Icon(Icons.menu_rounded),
-                  )
-                : null,
+          SliverAppBar(
+            pinned: true,
+            titleSpacing: tokens.pagePadding,
             title: Text(l10n.navLibrary),
             actions: <Widget>[
               IconButton(
@@ -144,37 +136,62 @@ class _MusicLibraryScreenState extends ConsumerState<MusicLibraryScreen> {
             child: Padding(
               padding: EdgeInsets.fromLTRB(
                 tokens.pagePadding,
-                8,
+                OrbituneSpacing.sm,
                 tokens.pagePadding,
-                8,
+                OrbituneSpacing.md,
               ),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              child: Column(
                 children: <Widget>[
-                  ActionChip(
-                    key: const ValueKey<String>('library_shortcut_favorites'),
-                    avatar: const Icon(Icons.favorite_rounded, size: 18),
-                    label: Text(l10n.drawerFavorites),
-                    onPressed: () => context.push(AppRoutes.favorites),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: _LibraryShortcutTile(
+                          tileKey: const ValueKey<String>(
+                            'library_shortcut_favorites',
+                          ),
+                          icon: Icons.favorite_rounded,
+                          label: l10n.drawerFavorites,
+                          onTap: () => context.push(AppRoutes.favorites),
+                        ),
+                      ),
+                      const SizedBox(width: OrbituneSpacing.sm),
+                      Expanded(
+                        child: _LibraryShortcutTile(
+                          tileKey: const ValueKey<String>(
+                            'library_shortcut_local',
+                          ),
+                          icon: Icons.audio_file_rounded,
+                          label: l10n.drawerLocalMusic,
+                          onTap: () => context.push(AppRoutes.localMusic),
+                        ),
+                      ),
+                    ],
                   ),
-                  ActionChip(
-                    key: const ValueKey<String>('library_shortcut_local'),
-                    avatar: const Icon(Icons.audio_file_rounded, size: 18),
-                    label: Text(l10n.drawerLocalMusic),
-                    onPressed: () => context.push(AppRoutes.localMusic),
-                  ),
-                  ActionChip(
-                    key: const ValueKey<String>('library_shortcut_downloads'),
-                    avatar: const Icon(Icons.download_done_rounded, size: 18),
-                    label: Text(l10n.drawerDownloads),
-                    onPressed: () => context.push(AppRoutes.downloads),
-                  ),
-                  ActionChip(
-                    key: const ValueKey<String>('library_shortcut_history'),
-                    avatar: const Icon(Icons.history_rounded, size: 18),
-                    label: Text(l10n.drawerHistory),
-                    onPressed: () => context.push(AppRoutes.history),
+                  const SizedBox(height: OrbituneSpacing.sm),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: _LibraryShortcutTile(
+                          tileKey: const ValueKey<String>(
+                            'library_shortcut_downloads',
+                          ),
+                          icon: Icons.download_done_rounded,
+                          label: l10n.drawerDownloads,
+                          onTap: () => context.push(AppRoutes.downloads),
+                        ),
+                      ),
+                      const SizedBox(width: OrbituneSpacing.sm),
+                      Expanded(
+                        child: _LibraryShortcutTile(
+                          tileKey: const ValueKey<String>(
+                            'library_shortcut_history',
+                          ),
+                          icon: Icons.history_rounded,
+                          label: l10n.drawerHistory,
+                          onTap: () => context.push(AppRoutes.history),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -197,6 +214,8 @@ class _MusicLibraryScreenState extends ConsumerState<MusicLibraryScreen> {
                   DropdownButton<PlaylistSortOption>(
                     key: const ValueKey<String>('library_playlist_sort'),
                     value: playlistSort,
+                    borderRadius: BorderRadius.circular(tokens.popupRadius),
+                    dropdownColor: scheme.surfaceContainerHigh,
                     underline: const SizedBox.shrink(),
                     onChanged: (PlaylistSortOption? opt) {
                       if (opt != null) {
@@ -391,6 +410,8 @@ class _MusicLibraryScreenState extends ConsumerState<MusicLibraryScreen> {
                       DropdownButton<LibraryTrackSort>(
                         key: const ValueKey<String>('library_track_sort'),
                         value: trackSort,
+                        borderRadius: BorderRadius.circular(tokens.popupRadius),
+                        dropdownColor: scheme.surfaceContainerHigh,
                         underline: const SizedBox.shrink(),
                         onChanged: (LibraryTrackSort? sort) {
                           if (sort != null) {
@@ -950,58 +971,63 @@ class _CreateSmartPlaylistDialogState
     final l10n = widget.l10n;
     return AlertDialog(
       title: Text(l10n.playlistCreateSmartAction),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          TextField(
-            controller: _nameController,
-            autofocus: true,
-            decoration: InputDecoration(labelText: l10n.queuePlaylistNameHint),
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<SmartPlaylistKind>(
-            initialValue: _selectedKind,
-            decoration: InputDecoration(labelText: l10n.playlistSmartRuleLabel),
-            onChanged: (SmartPlaylistKind? next) {
-              if (next != null) {
-                setState(() => _selectedKind = next);
-              }
-            },
-            items: const <DropdownMenuItem<SmartPlaylistKind>>[
-              DropdownMenuItem(
-                value: SmartPlaylistKind.mostPlayed,
-                child: Text('Most Played'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            TextField(
+              controller: _nameController,
+              autofocus: true,
+              decoration: InputDecoration(labelText: l10n.queuePlaylistNameHint),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<SmartPlaylistKind>(
+              initialValue: _selectedKind,
+              borderRadius: BorderRadius.circular(16),
+              decoration: InputDecoration(
+                labelText: l10n.playlistSmartRuleLabel,
               ),
-              DropdownMenuItem(
-                value: SmartPlaylistKind.recentlyAdded,
-                child: Text('Recently Added'),
-              ),
-              DropdownMenuItem(
-                value: SmartPlaylistKind.favorites,
-                child: Text('Favorites'),
-              ),
-              DropdownMenuItem(
-                value: SmartPlaylistKind.localOnly,
-                child: Text('Local Tracks Only'),
-              ),
-              DropdownMenuItem(
-                value: SmartPlaylistKind.downloadedOffline,
-                child: Text('Offline & Downloaded'),
+              onChanged: (SmartPlaylistKind? next) {
+                if (next != null) {
+                  setState(() => _selectedKind = next);
+                }
+              },
+              items: const <DropdownMenuItem<SmartPlaylistKind>>[
+                DropdownMenuItem(
+                  value: SmartPlaylistKind.mostPlayed,
+                  child: Text('Most Played'),
+                ),
+                DropdownMenuItem(
+                  value: SmartPlaylistKind.recentlyAdded,
+                  child: Text('Recently Added'),
+                ),
+                DropdownMenuItem(
+                  value: SmartPlaylistKind.favorites,
+                  child: Text('Favorites'),
+                ),
+                DropdownMenuItem(
+                  value: SmartPlaylistKind.localOnly,
+                  child: Text('Local Tracks Only'),
+                ),
+                DropdownMenuItem(
+                  value: SmartPlaylistKind.downloadedOffline,
+                  child: Text('Offline & Downloaded'),
+                ),
+              ],
+            ),
+            if (_selectedKind == SmartPlaylistKind.mostPlayed) ...<Widget>[
+              const SizedBox(height: 8),
+              Slider(
+                value: _minPlays.toDouble(),
+                min: 1,
+                max: 10,
+                divisions: 9,
+                label: '$_minPlays+',
+                onChanged: (double v) => setState(() => _minPlays = v.round()),
               ),
             ],
-          ),
-          if (_selectedKind == SmartPlaylistKind.mostPlayed) ...<Widget>[
-            const SizedBox(height: 8),
-            Slider(
-              value: _minPlays.toDouble(),
-              min: 1,
-              max: 10,
-              divisions: 9,
-              label: '$_minPlays+',
-              onChanged: (double v) => setState(() => _minPlays = v.round()),
-            ),
           ],
-        ],
+        ),
       ),
       actions: <Widget>[
         TextButton(
@@ -1017,6 +1043,68 @@ class _CreateSmartPlaylistDialogState
           child: Text(l10n.dialogConfirm),
         ),
       ],
+    );
+  }
+}
+
+class _LibraryShortcutTile extends StatelessWidget {
+  const _LibraryShortcutTile({
+    required this.tileKey,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final Key tileKey;
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final tokens = OrbituneDesignTokens.of(context);
+
+    return Material(
+      key: tileKey,
+      color: scheme.surfaceContainer,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.cardRadius),
+        side: BorderSide(
+          color: scheme.outlineVariant.withValues(alpha: 0.35),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.lightImpact();
+          onTap();
+        },
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: OrbituneSpacing.md,
+              vertical: OrbituneSpacing.md,
+            ),
+            child: Row(
+              children: <Widget>[
+                Icon(icon, size: 20, color: scheme.primary),
+                const SizedBox(width: OrbituneSpacing.sm),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

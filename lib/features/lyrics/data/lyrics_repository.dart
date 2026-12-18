@@ -34,6 +34,11 @@ final class LyricsRepository {
 
   static final RegExp _lrcTimestampRegex = RegExp(r'\[\d{1,2}:\d{2}');
 
+  /// Releases the underlying HTTP client.
+  void dispose() {
+    _httpClient.close();
+  }
+
   /// Returns `true` when [raw] contains `[mm:ss` LRC timing tags.
   static bool isSyncedLrc(String raw) => _lrcTimestampRegex.hasMatch(raw);
 

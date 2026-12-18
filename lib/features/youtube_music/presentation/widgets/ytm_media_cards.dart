@@ -19,14 +19,36 @@ import 'package:share_plus/share_plus.dart';
 /// Shared navigation and playback helpers for [YtmDiscoveryItem] cards/tiles.
 abstract final class YtmItemActions {
   /// Navigates to the detail page or plays a song/video when tapped.
+  ///
+  /// When [contextItems] is supplied for a playable item, all playable entries
+  /// in [contextItems] are queued starting from [item] so Skip Next/Previous
+  /// work seamlessly.
   static Future<void> openItem(
     BuildContext context,
     WidgetRef ref,
-    YtmDiscoveryItem item,
-  ) async {
+    YtmDiscoveryItem item, {
+    List<YtmDiscoveryItem>? contextItems,
+  }) async {
     switch (item.kind) {
       case YtmItemKind.song:
       case YtmItemKind.video:
+        if (contextItems != null) {
+          final playable = contextItems
+              .where((YtmDiscoveryItem e) => e.isPlayable)
+              .toList(growable: false);
+          final idx = playable.indexWhere(
+            (YtmDiscoveryItem e) => e.id == item.id,
+          );
+          if (playable.length > 1 && idx >= 0) {
+            await playQueueWithFeedback(
+              context,
+              ref,
+              playable.map((YtmDiscoveryItem e) => e.toTrack()).toList(),
+              initialIndex: idx,
+            );
+            return;
+          }
+        }
         await playTrackWithFeedback(context, ref, item.toTrack());
       case YtmItemKind.artist:
         await context.push(AppRoutes.artistDetails(item.id));
@@ -325,6 +347,9 @@ class YtmSquareCard extends StatelessWidget {
               borderRadius: isArtist ? 66 : tokens.artworkRadius,
               dataSaver: dataSaver,
               iconSize: 48,
+              fallbackIcon: isArtist
+                  ? Icons.person_rounded
+                  : Icons.music_note_rounded,
             ),
             const SizedBox(height: 8),
             Text(
@@ -430,6 +455,9 @@ class YtmMediaTile extends StatelessWidget {
             size: 52,
             borderRadius: isArtist ? 26 : tokens.artworkRadius,
             dataSaver: dataSaver,
+            fallbackIcon: isArtist
+                ? Icons.person_rounded
+                : Icons.music_note_rounded,
           ),
         ],
       ),
@@ -493,6 +521,7 @@ class OrbituneSectionHeader extends StatelessWidget {
     required this.title,
     this.actionLabel,
     this.onAction,
+    this.topPadding = OrbituneSpacing.md,
     super.key,
   });
 
@@ -505,6 +534,9 @@ class OrbituneSectionHeader extends StatelessWidget {
   /// Optional action button callback.
   final VoidCallback? onAction;
 
+  /// Top padding above the section title.
+  final double topPadding;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -512,9 +544,9 @@ class OrbituneSectionHeader extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.fromLTRB(
         tokens.pagePadding,
-        20,
+        topPadding,
         tokens.pagePadding,
-        10,
+        OrbituneSpacing.sm,
       ),
       child: Row(
         children: <Widget>[

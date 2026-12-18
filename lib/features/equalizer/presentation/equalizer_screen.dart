@@ -32,7 +32,8 @@ class EqualizerScreen extends ConsumerWidget {
       key: const ValueKey<String>('equalizer_screen'),
       body: CustomScrollView(
         slivers: <Widget>[
-          SliverAppBar.large(
+          SliverAppBar(
+            pinned: true,
             title: Text(l10n.equalizerTitle),
             actions: <Widget>[
               IconButton(
@@ -277,66 +278,109 @@ class _EqualizerBandsCard extends StatelessWidget {
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 16, 12, 16),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Text(l10n.equalizerBandsHeader, style: theme.textTheme.titleMedium),
             const SizedBox(height: 12),
             SizedBox(
-              height: 252,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: profile.bandGainsDb.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 4),
-                itemBuilder: (BuildContext context, int i) {
-                  final gain = profile.bandGainsDb[i].clamp(-12.0, 12.0);
-                  final hz = i < freqs.length ? freqs[i] : 1000;
-                  final freqLabel = hz >= 1000
-                      ? '${(hz / 1000).round()}k'
-                      : '$hz';
+              height: 236,
+              child: LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) {
+                  final bandCount = profile.bandGainsDb.length;
+                  final compactFit = constraints.maxWidth >= 280;
+                  final bandTheme = theme.sliderTheme.copyWith(
+                    trackHeight: 4,
+                    thumbShape: const RoundSliderThumbShape(
+                      enabledThumbRadius: 7,
+                    ),
+                    overlayShape: const RoundSliderOverlayShape(
+                      overlayRadius: 14,
+                    ),
+                    padding: EdgeInsets.zero,
+                  );
 
-                  return SizedBox(
-                    width: 52,
-                    child: Column(
+                  Widget buildBandColumn(int i, {double? fixedWidth}) {
+                    final gain = profile.bandGainsDb[i].clamp(-12.0, 12.0);
+                    final hz = i < freqs.length ? freqs[i] : 1000;
+                    final freqLabel = hz >= 1000
+                        ? '${(hz / 1000).round()}k'
+                        : '$hz';
+
+                    final col = Column(
                       children: <Widget>[
-                        Text(
-                          '${gain >= 0 ? '+' : ''}${gain.toStringAsFixed(1)}',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: enabled
-                                ? scheme.primary
-                                : scheme.onSurfaceVariant,
-                            fontFeatures: const <FontFeature>[
-                              FontFeature.tabularFigures(),
-                            ],
-                          ),
-                        ),
-                        Expanded(
-                          child: RotatedBox(
-                            quarterTurns: 3,
-                            child: Slider(
-                              key: ValueKey<String>('eq_band_slider_$i'),
-                              value: gain,
-                              min: -12.0,
-                              max: 12.0,
-                              divisions: 48,
-                              onChanged: enabled
-                                  ? (double value) => onBandChanged(i, value)
-                                  : null,
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            '${gain >= 0 ? '+' : ''}${gain.toStringAsFixed(0)}',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: enabled
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                              fontFeatures: const <FontFeature>[
+                                FontFeature.tabularFigures(),
+                              ],
                             ),
                           ),
                         ),
-                        Text(
-                          freqLabel,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontFeatures: const <FontFeature>[
-                              FontFeature.tabularFigures(),
-                            ],
+                        const SizedBox(height: 4),
+                        Expanded(
+                          child: SliderTheme(
+                            data: bandTheme,
+                            child: RotatedBox(
+                              quarterTurns: 3,
+                              child: Slider(
+                                key: ValueKey<String>('eq_band_slider_$i'),
+                                value: gain,
+                                min: -12.0,
+                                max: 12.0,
+                                divisions: 48,
+                                onChanged: enabled
+                                    ? (double value) => onBandChanged(i, value)
+                                    : null,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            freqLabel,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontFeatures: const <FontFeature>[
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
                           ),
                         ),
                       ],
-                    ),
+                    );
+
+                    if (fixedWidth != null) {
+                      return SizedBox(width: fixedWidth, child: col);
+                    }
+                    return Expanded(child: col);
+                  }
+
+                  if (compactFit) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: List<Widget>.generate(
+                        bandCount,
+                        (int i) => buildBandColumn(i),
+                      ),
+                    );
+                  }
+
+                  return ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: bandCount,
+                    separatorBuilder: (_, _) => const SizedBox(width: 4),
+                    itemBuilder: (BuildContext context, int i) =>
+                        buildBandColumn(i, fixedWidth: 44),
                   );
                 },
               ),
@@ -618,7 +662,6 @@ class _SaveProfileDialogState extends State<_SaveProfileDialog> {
         autofocus: true,
         decoration: InputDecoration(
           labelText: l10n.equalizerProfileNameHint,
-          border: const OutlineInputBorder(),
         ),
         textInputAction: TextInputAction.done,
         onSubmitted: (String value) => Navigator.of(context).pop(value),

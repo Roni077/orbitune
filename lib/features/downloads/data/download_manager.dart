@@ -108,7 +108,7 @@ final class DownloadManager {
         !track.canDownload) {
       return const Result.failure(
         UnauthorizedDownloadFailure(
-          'Streaming-only YouTube Music tracks cannot be downloaded per source policy.',
+          'Streaming-only online catalog tracks cannot be downloaded per source policy.',
         ),
       );
     }
@@ -131,7 +131,7 @@ final class DownloadManager {
     if (AppConstants.youtubeHosts.contains(uri.host.toLowerCase())) {
       return const Result.failure(
         UnauthorizedDownloadFailure(
-          'YouTube URLs are streaming-only and cannot be downloaded.',
+          'Streaming-only links cannot be downloaded.',
         ),
       );
     }
@@ -271,7 +271,7 @@ final class DownloadManager {
         AppConstants.youtubeHosts.contains(uri.host.toLowerCase())) {
       return const Result.failure(
         UnauthorizedDownloadFailure(
-          'YouTube URLs are streaming-only and cannot be downloaded.',
+          'Streaming-only links cannot be downloaded.',
         ),
       );
     }

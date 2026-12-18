@@ -86,3 +86,8 @@ final youTubeStreamDelegateProvider = Provider<YouTubeStreamResolverDelegate>(
   (Ref ref) =>
       createYouTubeStreamDelegate(ref.watch(youtubeMusicRepositoryProvider)),
 );
+
+/// Callback invalidating cached stream URLs for a given track ID.
+final youTubeStreamInvalidateProvider = Provider<void Function(String)>(
+  (Ref ref) => ref.watch(ytStreamResolverProvider).invalidate,
+);

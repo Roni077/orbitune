@@ -62,8 +62,26 @@ abstract final class AppRoutes {
   /// #20 Internet Radio route.
   static const String radio = '/radio';
 
-  /// #21 Settings route.
+  /// #21 Settings hub route.
   static const String settings = '/settings';
+
+  /// Nested Settings: Appearance.
+  static const String settingsAppearance = '/settings/appearance';
+
+  /// Nested Settings: Playback & Audio.
+  static const String settingsPlayback = '/settings/playback';
+
+  /// Nested Settings: Network & Streaming.
+  static const String settingsNetwork = '/settings/network';
+
+  /// Nested Settings: Downloads.
+  static const String settingsDownloads = '/settings/downloads';
+
+  /// Nested Settings: Library & History.
+  static const String settingsLibrary = '/settings/library';
+
+  /// Nested Settings: Storage & Cache.
+  static const String settingsStorage = '/settings/storage';
 
   /// #22 About route.
   static const String about = '/settings/about';

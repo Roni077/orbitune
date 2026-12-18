@@ -1,6 +1,7 @@
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
+import 'package:orbitune/features/settings/domain/app_settings.dart';
 
 /// Timing tokens used across Orbitune animations and transitions.
 abstract final class OrbituneDurations {
@@ -16,6 +17,27 @@ abstract final class OrbituneDurations {
   /// Resolves [duration] to [Duration.zero] when reduced motion is active.
   static Duration resolve(BuildContext context, Duration duration) =>
       MediaQuery.disableAnimationsOf(context) ? Duration.zero : duration;
+}
+
+/// Centralized 4dp/8dp spacing rhythm used across Orbitune screens.
+abstract final class OrbituneSpacing {
+  /// Tight inline icon/badge gap (`4dp`).
+  static const double xs = 4;
+
+  /// List item / chip internal gap (`8dp`).
+  static const double sm = 8;
+
+  /// Card grid & carousel separation (`12dp`).
+  static const double md = 12;
+
+  /// Default compact horizontal page gutter & card padding (`16dp`).
+  static const double lg = 16;
+
+  /// Section separation & bottom scroll clearance above mini-player (`24dp`).
+  static const double xl = 24;
+
+  /// Large hero spacing (`32dp`).
+  static const double xxl = 32;
 }
 
 /// Adaptive width breakpoints used with `LayoutBuilder` and `MediaQuery`.
@@ -46,6 +68,9 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
     required this.miniPlayerRadius,
     required this.sheetRadius,
     required this.pagePadding,
+    this.dialogRadius = 28,
+    this.popupRadius = 16,
+    this.thumbnailQuality = ThumbnailQualityPreference.high,
   });
 
   /// Dark / AMOLED default design tokens.
@@ -58,6 +83,9 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
     miniPlayerRadius: 20,
     sheetRadius: 28,
     pagePadding: 16,
+    dialogRadius: 28,
+    popupRadius: 16,
+    thumbnailQuality: ThumbnailQualityPreference.high,
   );
 
   /// Light mode design tokens.
@@ -70,6 +98,9 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
     miniPlayerRadius: 20,
     sheetRadius: 28,
     pagePadding: 16,
+    dialogRadius: 28,
+    popupRadius: 16,
+    thumbnailQuality: ThumbnailQualityPreference.high,
   );
 
   /// Accent color for primary play and live-streaming indicators.
@@ -96,6 +127,15 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
   /// Default compact horizontal page gutter (`24` on `>= 600dp`).
   final double pagePadding;
 
+  /// Corner radius for Material 3 Expressive dialogs (`28dp`).
+  final double dialogRadius;
+
+  /// Corner radius for popup menus and dropdown menus (`16dp`).
+  final double popupRadius;
+
+  /// Active thumbnail resolution preference propagated to [ArtworkImage].
+  final ThumbnailQualityPreference thumbnailQuality;
+
   /// Reads [OrbituneDesignTokens] from the current [ThemeData].
   static OrbituneDesignTokens of(BuildContext context) =>
       Theme.of(context).extension<OrbituneDesignTokens>() ?? darkDefaults;
@@ -110,6 +150,9 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
     double? miniPlayerRadius,
     double? sheetRadius,
     double? pagePadding,
+    double? dialogRadius,
+    double? popupRadius,
+    ThumbnailQualityPreference? thumbnailQuality,
   }) {
     return OrbituneDesignTokens(
       playAccent: playAccent ?? this.playAccent,
@@ -120,6 +163,9 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
       miniPlayerRadius: miniPlayerRadius ?? this.miniPlayerRadius,
       sheetRadius: sheetRadius ?? this.sheetRadius,
       pagePadding: pagePadding ?? this.pagePadding,
+      dialogRadius: dialogRadius ?? this.dialogRadius,
+      popupRadius: popupRadius ?? this.popupRadius,
+      thumbnailQuality: thumbnailQuality ?? this.thumbnailQuality,
     );
   }
 
@@ -145,6 +191,10 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
           miniPlayerRadius,
       sheetRadius: lerpDouble(sheetRadius, other.sheetRadius, t) ?? sheetRadius,
       pagePadding: lerpDouble(pagePadding, other.pagePadding, t) ?? pagePadding,
+      dialogRadius:
+          lerpDouble(dialogRadius, other.dialogRadius, t) ?? dialogRadius,
+      popupRadius: lerpDouble(popupRadius, other.popupRadius, t) ?? popupRadius,
+      thumbnailQuality: t < 0.5 ? thumbnailQuality : other.thumbnailQuality,
     );
   }
 }

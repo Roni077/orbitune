@@ -100,7 +100,7 @@ void main() {
         expect(highRes.valueOrNull!.codec, AudioCodec.ogg);
         expect(
           attemptedClients,
-          equals(<String>['ANDROID_VR', 'IOS', 'TVHTML5']),
+          equals(<String>['ANDROID', 'ANDROID_VR', 'IOS', 'TVHTML5']),
         );
 
         // Cached hit skips client calls until near expiry.
@@ -115,7 +115,7 @@ void main() {
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
           ),
-        ).called(3);
+        ).called(4);
 
         // Advance time within 60s expiry safety margin -> triggers fresh lookup.
         currentTime = currentTime.add(const Duration(seconds: 3550));
@@ -137,12 +137,12 @@ void main() {
         when(
           () => streamClient.fetchAudioStreams(
             'vid_retry01',
-            client: YoutubeApiClient.androidVr,
+            client: YoutubeApiClient.androidSdkless,
             requireWatchPage: false,
           ),
         ).thenAnswer((_) async {
           calls++;
-          if (calls < 3) {
+          if (calls < 2) {
             throw const SocketException('Temporary DNS failure');
           }
           return <YtAudioCandidate>[
@@ -165,8 +165,8 @@ void main() {
           quality: AudioQualityPreference.medium,
         );
         expect(res.isSuccess, isTrue);
-        expect(calls, 3);
-        expect(delays.length, 2);
+        expect(calls, 2);
+        expect(delays.length, 1);
       },
     );
 
@@ -520,6 +520,78 @@ void main() {
         );
         expect(invalid.isFailure, isTrue);
         expect(invalid.failureOrNull, isA<ValidationFailure>());
+      },
+    );
+
+    test(
+      'extracts nested musicThumbnailRenderer artist avatars from charts',
+      () async {
+        final repo = createRepo();
+        when(() => ytmClient.getChartsRaw()).thenAnswer(
+          (_) async => <String, Object?>{
+            'contents': <Object?>[
+              <String, Object?>{
+                'musicResponsiveListItemRenderer': <String, Object?>{
+                  'thumbnail': <String, Object?>{
+                    'musicThumbnailRenderer': <String, Object?>{
+                      'thumbnail': <String, Object?>{
+                        'thumbnails': <Object?>[
+                          <String, Object?>{
+                            'url': '//lh3.googleusercontent.com/artist_s=w120-h120',
+                            'width': 120,
+                            'height': 120,
+                          },
+                          <String, Object?>{
+                            'url':
+                                'https://lh3.googleusercontent.com/artist_s=w544-h544',
+                            'width': 544,
+                            'height': 544,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                  'flexColumns': <Object?>[
+                    <String, Object?>{
+                      'musicResponsiveListItemFlexColumnRenderer':
+                          <String, Object?>{
+                            'text': <String, Object?>{
+                              'runs': <Object?>[
+                                <String, Object?>{'text': 'Alka Yagnik'},
+                              ],
+                            },
+                          },
+                    },
+                    <String, Object?>{
+                      'musicResponsiveListItemFlexColumnRenderer':
+                          <String, Object?>{
+                            'text': <String, Object?>{
+                              'runs': <Object?>[
+                                <String, Object?>{'text': '2.37M subscribers'},
+                              ],
+                            },
+                          },
+                    },
+                  ],
+                  'navigationEndpoint': <String, Object?>{
+                    'browseEndpoint': <String, Object?>{
+                      'browseId': 'UC_artist_alka',
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        );
+
+        final charts = await repo.getCharts();
+        expect(charts.isSuccess, isTrue);
+        final artists = charts.valueOrNull!.data.topArtists;
+        expect(artists, hasLength(1));
+        expect(
+          artists.single.artworkUrl,
+          'https://lh3.googleusercontent.com/artist_s=w544-h544',
+        );
       },
     );
   });

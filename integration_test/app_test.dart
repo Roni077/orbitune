@@ -398,16 +398,12 @@ void main() {
           findsOneWidget,
         );
 
-        // Open NavigationDrawer -> Settings.
-        await tester.tap(
-          find.byKey(const ValueKey<String>('library_drawer_button')),
-        );
+        // Navigate to Settings via Home top bar Settings button.
+        await tester.tap(find.byKey(const ValueKey<String>('nav_tab_home')));
         await tester.pumpAndSettle();
-        final drawerSettings = find.byKey(
-          const ValueKey<String>('drawer_settings'),
+        await tester.tap(
+          find.byKey(const ValueKey<String>('home_settings_btn')),
         );
-        await tester.ensureVisible(drawerSettings);
-        await tester.tap(drawerSettings);
         await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey<String>('settings_screen')),

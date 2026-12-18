@@ -11,6 +11,12 @@ _AppSettings _$AppSettingsFromJson(Map<String, dynamic> json) => _AppSettings(
       $enumDecodeNullable(_$AppThemeModeEnumMap, json['themeMode']) ??
       AppThemeMode.dark,
   useDynamicColor: json['useDynamicColor'] as bool? ?? true,
+  thumbnailQuality:
+      $enumDecodeNullable(
+        _$ThumbnailQualityPreferenceEnumMap,
+        json['thumbnailQuality'],
+      ) ??
+      ThumbnailQualityPreference.high,
   localeCode: json['localeCode'] as String?,
   onboardingCompleted: json['onboardingCompleted'] as bool? ?? false,
   crossfadeSeconds:
@@ -71,6 +77,8 @@ Map<String, dynamic> _$AppSettingsToJson(_AppSettings instance) =>
     <String, dynamic>{
       'themeMode': _$AppThemeModeEnumMap[instance.themeMode]!,
       'useDynamicColor': instance.useDynamicColor,
+      'thumbnailQuality':
+          _$ThumbnailQualityPreferenceEnumMap[instance.thumbnailQuality]!,
       'localeCode': instance.localeCode,
       'onboardingCompleted': instance.onboardingCompleted,
       'crossfadeSeconds': instance.crossfadeSeconds,
@@ -97,6 +105,12 @@ Map<String, dynamic> _$AppSettingsToJson(_AppSettings instance) =>
       'homeSectionOrder': instance.homeSectionOrder,
       'hiddenHomeSections': instance.hiddenHomeSections,
     };
+
+const _$ThumbnailQualityPreferenceEnumMap = {
+  ThumbnailQualityPreference.low: 'low',
+  ThumbnailQualityPreference.medium: 'medium',
+  ThumbnailQualityPreference.high: 'high',
+};
 
 const _$AppThemeModeEnumMap = {
   AppThemeMode.system: 'system',

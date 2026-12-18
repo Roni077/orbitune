@@ -534,9 +534,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(
-          find.text(
-            'YouTube URLs are streaming-only and cannot be downloaded.',
-          ),
+          find.text('Streaming-only links cannot be downloaded.'),
           findsOneWidget,
         );
 

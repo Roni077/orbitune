@@ -7,7 +7,6 @@ import 'package:orbitune/core/routing/app_routes.dart';
 import 'package:orbitune/core/theme/orbitune_design_tokens.dart';
 import 'package:orbitune/core/widgets/orbitune_empty_state.dart';
 import 'package:orbitune/core/widgets/orbitune_error_state.dart';
-import 'package:orbitune/core/widgets/orbitune_shell_scaffold.dart';
 import 'package:orbitune/core/widgets/orbitune_shimmer.dart';
 import 'package:orbitune/features/home/presentation/explore_providers.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
@@ -33,7 +32,6 @@ class ExploreScreen extends ConsumerWidget {
             s.streamingNetworkMode == StreamingNetworkMode.dataSaver,
       ),
     );
-    final shellScope = OrbituneShellScope.maybeOf(context);
     final data = state.data;
 
     return Scaffold(
@@ -44,17 +42,18 @@ class ExploreScreen extends ConsumerWidget {
             .refresh(forceRefresh: true),
         child: CustomScrollView(
           slivers: <Widget>[
-            SliverAppBar.medium(
-              leading: shellScope != null
-                  ? IconButton(
-                      key: const ValueKey<String>('explore_drawer_button'),
-                      tooltip: l10n.navMenuSemantic,
-                      onPressed: shellScope.openDrawer,
-                      icon: const Icon(Icons.menu_rounded),
-                    )
-                  : null,
+            SliverAppBar(
+              floating: true,
+              snap: true,
+              titleSpacing: tokens.pagePadding,
               title: Text(l10n.exploreTitle),
               actions: <Widget>[
+                IconButton(
+                  key: const ValueKey<String>('explore_radio_btn'),
+                  tooltip: l10n.drawerRadio,
+                  onPressed: () => context.push(AppRoutes.radio),
+                  icon: const Icon(Icons.radio_rounded),
+                ),
                 IconButton(
                   tooltip: l10n.navSearch,
                   onPressed: () => context.go(AppRoutes.search),
@@ -128,7 +127,12 @@ class ExploreScreen extends ConsumerWidget {
                       item: item,
                       leadingIndex: index + 1,
                       dataSaver: dataSaver,
-                      onTap: () => YtmItemActions.openItem(context, ref, item),
+                      onTap: () => YtmItemActions.openItem(
+                        context,
+                        ref,
+                        item,
+                        contextItems: data.charts.trendingSongs,
+                      ),
                       onLongPress: () => YtmItemActions.showTrackContextSheet(
                         context,
                         ref,
@@ -313,7 +317,12 @@ class _ResponsiveItemsSliver extends ConsumerWidget {
                     item: item,
                     index: index,
                     dataSaver: dataSaver,
-                    onTap: () => YtmItemActions.openItem(context, ref, item),
+                    onTap: () => YtmItemActions.openItem(
+                      context,
+                      ref,
+                      item,
+                      contextItems: items,
+                    ),
                     onLongPress: item.isPlayable
                         ? () => YtmItemActions.showTrackContextSheet(
                             context,
@@ -340,7 +349,12 @@ class _ResponsiveItemsSliver extends ConsumerWidget {
                   item: item,
                   index: index,
                   dataSaver: dataSaver,
-                  onTap: () => YtmItemActions.openItem(context, ref, item),
+                  onTap: () => YtmItemActions.openItem(
+                    context,
+                    ref,
+                    item,
+                    contextItems: items,
+                  ),
                   onLongPress: item.isPlayable
                       ? () => YtmItemActions.showTrackContextSheet(
                           context,

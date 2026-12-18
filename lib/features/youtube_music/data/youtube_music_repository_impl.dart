@@ -38,8 +38,8 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
   final Future<void> Function(Duration) _delay;
 
   static const String _homeCacheKey = 'ytm.home_sections.v1';
-  static const String _chartsCacheKey = 'ytm.charts.v1';
-  static const String _exploreCacheKey = 'ytm.explore.v1';
+  static const String _chartsCacheKey = 'ytm.charts.v2';
+  static const String _exploreCacheKey = 'ytm.explore.v2';
 
   @override
   Future<Result<CachedResponse<List<YtmHomeSection>>>> getHomeSections({
@@ -221,7 +221,7 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     if (!isConnected) {
       return const Result.failure(
         NetworkFailure(
-          'You are offline. Connect to search YouTube Music.',
+          'You are offline. Connect to search Orbitune.',
           isOffline: true,
         ),
       );
@@ -485,7 +485,7 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
           id: playlist.playlistId,
           title: playlist.name,
           authorName: playlist.artist.name.isEmpty
-              ? 'YouTube Music'
+              ? 'Orbitune'
               : playlist.artist.name,
           authorId: playlist.artist.artistId,
           artworkUrl: _bestThumbnail(playlist.thumbnails),
@@ -518,7 +518,7 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     if (routePath == null) {
       return const Result.failure(
         ValidationFailure(
-          'Unsupported URL. Provide a valid YouTube or YouTube Music link.',
+          'Unsupported URL. Provide a valid Orbitune or supported streaming link.',
         ),
       );
     }
@@ -668,7 +668,7 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
       }
     }
     return const Result.failure(
-      NetworkFailure('Could not contact YouTube Music.'),
+      NetworkFailure('Could not contact Orbitune streaming catalog.'),
     );
   }
 
@@ -680,13 +680,13 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
         error is TimeoutException ||
         error is http.ClientException) {
       return NetworkFailure(
-        'Unable to reach YouTube Music. Check your connection.',
+        'Unable to reach streaming catalog. Check your connection.',
         cause: error,
       );
     }
     if (error is FormatException || error is TypeError || error is RangeError) {
       return StreamUnavailableFailure(
-        'YouTube Music returned an unrecognized layout.',
+        'Streaming catalog returned an unrecognized layout.',
         reason: StreamFailureReason.interfaceChanged,
         cause: error,
       );
@@ -696,14 +696,14 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
         text.contains('404') ||
         text.contains('not found')) {
       return StreamUnavailableFailure(
-        'Requested YouTube Music item could not be found.',
+        'Requested catalog item could not be found.',
         reason: StreamFailureReason.deleted,
         cause: error,
       );
     }
     if (text.contains('403') || text.contains('429')) {
       return StreamUnavailableFailure(
-        'YouTube Music temporarily rate-limited or blocked the request.',
+        'Streaming catalog temporarily rate-limited or blocked the request.',
         reason: StreamFailureReason.forbiddenOrSabr,
         cause: error,
       );
@@ -713,12 +713,12 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
         text.contains('failed host lookup') ||
         text.contains('clientexception')) {
       return NetworkFailure(
-        'Network error while fetching YouTube Music metadata.',
+        'Network error while fetching catalog metadata.',
         cause: error,
       );
     }
     return StreamUnavailableFailure(
-      'Could not load YouTube Music metadata.',
+      'Could not load catalog metadata.',
       reason: StreamFailureReason.interfaceChanged,
       cause: error,
     );
@@ -894,12 +894,27 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     );
   }
 
+  static final RegExp _durationLikePattern = RegExp(
+    r'^\d{1,2}:\d{2}(:\d{2})?$',
+  );
+
+  String _sanitizeArtistLabel(String raw, {String? fallback}) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || _durationLikePattern.hasMatch(trimmed)) {
+      return fallback?.trim() ?? '';
+    }
+    return trimmed;
+  }
+
   YtmDiscoveryItem _mapSongDetailed(SongDetailed s, {String? fallbackArt}) =>
       YtmDiscoveryItem(
         id: s.videoId,
         kind: YtmItemKind.song,
         title: s.name,
-        subtitle: s.artist.name,
+        subtitle: _sanitizeArtistLabel(
+          s.artist.name,
+          fallback: s.album?.name,
+        ),
         artistId: s.artist.artistId,
         albumName: s.album?.name,
         albumId: s.album?.albumId,
@@ -911,7 +926,7 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     id: v.videoId,
     kind: YtmItemKind.video,
     title: v.name,
-    subtitle: v.artist.name,
+    subtitle: _sanitizeArtistLabel(v.artist.name),
     artistId: v.artist.artistId,
     durationMs: (v.duration ?? 0) * 1000,
     artworkUrl: _bestThumbnail(v.thumbnails),
@@ -1192,9 +1207,8 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
         for (final entry in node.entries) {
           if (entry.key.toString() == rendererKey && entry.value is Map) {
             out.add(_asMap(entry.value));
-          } else {
-            walk(entry.value);
           }
+          walk(entry.value);
         }
       } else if (node is List) {
         for (final item in node) {
@@ -1237,25 +1251,54 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
   }
 
   String? _extractThumbnailsUrl(Map<String, Object?> root) {
-    final thumbs = _collectRenderers(root, 'thumbnail');
-    for (final t in thumbs) {
-      final list = _asList(t['thumbnails']);
-      if (list.isNotEmpty) {
-        return _asMap(list.last)['url'] as String?;
+    final candidates = <Map<String, Object?>>[];
+    void collectThumbnails(Object? node) {
+      if (node is Map) {
+        for (final entry in node.entries) {
+          if (entry.key.toString() == 'thumbnails' && entry.value is List) {
+            for (final item in entry.value as List<Object?>) {
+              if (item is Map) {
+                candidates.add(_asMap(item));
+              }
+            }
+          } else {
+            collectThumbnails(entry.value);
+          }
+        }
+      } else if (node is List) {
+        for (final item in node) {
+          collectThumbnails(item);
+        }
       }
     }
-    final direct = _asList(_asMap(root['thumbnail'])['thumbnails']);
-    if (direct.isNotEmpty) {
-      return _asMap(direct.last)['url'] as String?;
+
+    final thumbRoot = root['thumbnail'] ?? root['thumbnailRenderer'] ?? root;
+    collectThumbnails(thumbRoot);
+    if (candidates.isEmpty && !identical(thumbRoot, root)) {
+      collectThumbnails(root);
     }
-    return null;
+
+    final valid = candidates.where((Map<String, Object?> m) {
+      final url = m['url'] as String?;
+      return url != null && url.trim().isNotEmpty;
+    }).toList();
+    if (valid.isEmpty) return null;
+
+    valid.sort((Map<String, Object?> a, Map<String, Object?> b) {
+      final wa = (a['width'] as num?)?.toInt() ?? 0;
+      final wb = (b['width'] as num?)?.toInt() ?? 0;
+      return wa.compareTo(wb);
+    });
+    final rawUrl = (valid.last['url'] as String).trim();
+    return rawUrl.startsWith('//') ? 'https:$rawUrl' : rawUrl;
   }
 
   String? _bestThumbnail(List<ThumbnailFull> thumbnails) {
     if (thumbnails.isEmpty) return null;
     final sorted = List<ThumbnailFull>.of(thumbnails)
       ..sort((ThumbnailFull a, ThumbnailFull b) => a.width.compareTo(b.width));
-    return sorted.last.url;
+    final rawUrl = sorted.last.url.trim();
+    return rawUrl.startsWith('//') ? 'https:$rawUrl' : rawUrl;
   }
 
   Map<String, Object?> _asMap(Object? raw) {

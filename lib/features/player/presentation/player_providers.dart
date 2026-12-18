@@ -20,6 +20,7 @@ import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/player/domain/track_stream_resolver.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
 import 'package:orbitune/features/settings/presentation/settings_notifier.dart';
+import 'package:orbitune/features/youtube_music/domain/ytm_models.dart';
 import 'package:orbitune/features/youtube_music/presentation/youtube_music_providers.dart';
 
 /// Constructs a complete [OrbituneAudioHandler] with all required engine,
@@ -31,21 +32,31 @@ OrbituneAudioHandler createOrbituneAudioHandler({
   AudioEnginePlayerFactory? playerFactory,
   AudioSessionAdapter? sessionAdapter,
   Future<Directory> Function()? cacheDirectoryProvider,
+  StreamingCacheManager? cacheManager,
+  QueuePersistenceRepository? persistenceRepository,
   YouTubeStreamResolverDelegate? youTubeDelegate,
+  void Function(String trackId)? onInvalidateStream,
 }) {
   final connectivity = connectivityService ?? NetworkConnectivityService();
-  final persistence = QueuePersistenceRepository(
-    databaseHelper: databaseHelper,
-    logger: logger,
+  final persistence =
+      persistenceRepository ??
+      QueuePersistenceRepository(
+        databaseHelper: databaseHelper,
+        logger: logger,
+      );
+  final resolvedCacheManager =
+      cacheManager ??
+      StreamingCacheManager(
+        logger: logger,
+        baseDirectoryProvider: cacheDirectoryProvider,
+      );
+  final sourceBuilder = StreamingSourceBuilder(
+    cacheManager: resolvedCacheManager,
   );
-  final cacheManager = StreamingCacheManager(
-    logger: logger,
-    baseDirectoryProvider: cacheDirectoryProvider,
-  );
-  final sourceBuilder = StreamingSourceBuilder(cacheManager: cacheManager);
   final streamResolver = DefaultTrackStreamResolver(
     connectivityService: connectivity,
     youTubeDelegate: youTubeDelegate,
+    onInvalidateTrack: onInvalidateStream,
   );
   final engine = DualAudioPlaybackEngine(
     streamResolver: streamResolver,
@@ -120,7 +131,10 @@ final audioHandlerProvider = Provider<OrbituneAudioHandler>((Ref ref) {
     databaseHelper: ref.watch(databaseHelperProvider),
     logger: ref.watch(appLoggerProvider),
     connectivityService: ref.watch(networkConnectivityServiceProvider),
+    cacheManager: ref.watch(streamingCacheManagerProvider),
+    persistenceRepository: ref.watch(queuePersistenceRepositoryProvider),
     youTubeDelegate: ref.watch(youTubeStreamDelegateProvider),
+    onInvalidateStream: ref.watch(youTubeStreamInvalidateProvider),
   );
   ref.onDispose(() {
     unawaited(handler.disposeHandler());
@@ -201,9 +215,44 @@ class PlayerNotifier extends Notifier<PlaybackStateSnapshot> {
     return handler.currentSnapshot;
   }
 
-  /// Plays a single [track], replacing the active queue.
-  Future<Result<void>> playTrack(Track track) =>
-      _handler.playTracks(<Track>[track], initialIndex: 0, autoPlay: true);
+  /// Plays a single [track], replacing the active queue and seeding Up Next
+  /// suggestions when playing an isolated remote track so Skip Next is active.
+  Future<Result<void>> playTrack(Track track) async {
+    final res = await _handler.playTracks(
+      <Track>[track],
+      initialIndex: 0,
+      autoPlay: true,
+    );
+    if (res.isSuccess && track.sourceType == TrackSourceType.youtubeMusic) {
+      unawaited(_enqueueRelatedUpNext(track));
+    }
+    return res;
+  }
+
+  Future<void> _enqueueRelatedUpNext(Track track) async {
+    try {
+      final videoId = (track.externalId != null && track.externalId!.isNotEmpty)
+          ? track.externalId!
+          : track.id;
+      final relatedRes = await ref
+          .read(youtubeMusicRepositoryProvider)
+          .getRelatedSongs(videoId);
+      if (relatedRes case Success<List<YtmDiscoveryItem>>(:final value)) {
+        final candidates = value
+            .where((YtmDiscoveryItem item) => item.isPlayable && item.id != track.id)
+            .take(10)
+            .toList(growable: false);
+        for (final item in candidates) {
+          if (state.currentTrack?.id != track.id) {
+            break;
+          }
+          await _handler.enqueueTrack(item.toTrack());
+        }
+      }
+    } catch (_) {
+      // Best-effort Up Next seeding; ignore offline/repository errors.
+    }
+  }
 
   /// Plays [tracks] starting at [initialIndex].
   Future<Result<void>> playQueue(List<Track> tracks, {int initialIndex = 0}) =>

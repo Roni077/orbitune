@@ -189,8 +189,7 @@ class _HistoryTimelineView extends ConsumerWidget {
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 800),
                     child: ListView.builder(
-                      padding: const EdgeInsets.only(bottom: 24),
-                      itemExtent: 72,
+                      padding: const EdgeInsets.only(bottom: OrbituneSpacing.xl),
                       itemCount:
                           entries.length +
                           (entries.length >= currentLimit ? 1 : 0),
