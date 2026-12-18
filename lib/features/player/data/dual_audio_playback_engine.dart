@@ -503,7 +503,9 @@ final class DualAudioPlaybackEngine {
           final updatedQueue = List<Track>.of(state.queue);
           if (targetIndex >= 0 && targetIndex < updatedQueue.length) {
             updatedQueue[targetIndex] = targetTrack;
-            _emit(state.copyWith(queue: List<Track>.unmodifiable(updatedQueue)));
+            _emit(
+              state.copyWith(queue: List<Track>.unmodifiable(updatedQueue)),
+            );
           }
         }
         try {
@@ -593,7 +595,9 @@ final class DualAudioPlaybackEngine {
           final updatedQueue = List<Track>.of(state.queue);
           if (index < updatedQueue.length) {
             updatedQueue[index] = updatedTrack;
-            _emit(state.copyWith(queue: List<Track>.unmodifiable(updatedQueue)));
+            _emit(
+              state.copyWith(queue: List<Track>.unmodifiable(updatedQueue)),
+            );
           }
         }
         final source = await _sourceBuilder.buildAudioSource(

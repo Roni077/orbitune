@@ -192,28 +192,29 @@ class SettingsAppearanceScreen extends ConsumerWidget {
                 context: context,
                 title: l10n.settingsThemeMode,
                 currentValue: settings.themeMode,
-                options: <({String label, String? subtitle, AppThemeMode value})>[
-                  (
-                    value: AppThemeMode.system,
-                    label: l10n.settingsThemeSystem,
-                    subtitle: null,
-                  ),
-                  (
-                    value: AppThemeMode.light,
-                    label: l10n.settingsThemeLight,
-                    subtitle: null,
-                  ),
-                  (
-                    value: AppThemeMode.dark,
-                    label: l10n.settingsThemeDark,
-                    subtitle: null,
-                  ),
-                  (
-                    value: AppThemeMode.amoled,
-                    label: l10n.settingsThemeAmoled,
-                    subtitle: null,
-                  ),
-                ],
+                options:
+                    <({String label, String? subtitle, AppThemeMode value})>[
+                      (
+                        value: AppThemeMode.system,
+                        label: l10n.settingsThemeSystem,
+                        subtitle: null,
+                      ),
+                      (
+                        value: AppThemeMode.light,
+                        label: l10n.settingsThemeLight,
+                        subtitle: null,
+                      ),
+                      (
+                        value: AppThemeMode.dark,
+                        label: l10n.settingsThemeDark,
+                        subtitle: null,
+                      ),
+                      (
+                        value: AppThemeMode.amoled,
+                        label: l10n.settingsThemeAmoled,
+                        subtitle: null,
+                      ),
+                    ],
                 onSelected: (AppThemeMode val) => notifier.updateSettings(
                   (AppSettings s) => s.copyWith(themeMode: val),
                 ),

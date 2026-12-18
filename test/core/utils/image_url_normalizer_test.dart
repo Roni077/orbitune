@@ -5,8 +5,7 @@ import 'package:orbitune/features/settings/domain/app_settings.dart';
 void main() {
   group('ImageUrlNormalizer', () {
     test('scales googleusercontent URLs for low, medium, and high quality', () {
-      const raw =
-          'https://lh3.googleusercontent.com/abc123=w120-h120-l90-rj';
+      const raw = 'https://lh3.googleusercontent.com/abc123=w120-h120-l90-rj';
 
       final low = ImageUrlNormalizer.resolve(
         raw,

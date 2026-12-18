@@ -537,7 +537,8 @@ void main() {
                       'thumbnail': <String, Object?>{
                         'thumbnails': <Object?>[
                           <String, Object?>{
-                            'url': '//lh3.googleusercontent.com/artist_s=w120-h120',
+                            'url':
+                                '//lh3.googleusercontent.com/artist_s=w120-h120',
                             'width': 120,
                             'height': 120,
                           },

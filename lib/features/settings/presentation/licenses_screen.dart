@@ -187,9 +187,7 @@ class _LicensesScreenState extends State<LicensesScreen> {
                                 '${group.paragraphs.length} license notice(s)',
                                 style: theme.textTheme.bodySmall,
                               ),
-                              trailing: const Icon(
-                                Icons.chevron_right_rounded,
-                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
                               onTap: () => _showLicenseDialog(context, group),
                             );
                           },

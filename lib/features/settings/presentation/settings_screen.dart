@@ -102,8 +102,10 @@ class SettingsScreen extends ConsumerWidget {
                     title: Text(l10n.drawerAbout),
                     subtitle: Text(
                       packageInfoAsync.when(
-                        data: (info) =>
-                            l10n.settingsVersion(info.version, info.buildNumber),
+                        data: (info) => l10n.settingsVersion(
+                          info.version,
+                          info.buildNumber,
+                        ),
                         loading: () => l10n.appTitle,
                         error: (_, _) => l10n.appTitle,
                       ),

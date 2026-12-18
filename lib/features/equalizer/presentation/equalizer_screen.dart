@@ -660,9 +660,7 @@ class _SaveProfileDialogState extends State<_SaveProfileDialog> {
         key: const ValueKey<String>('eq_save_profile_name_field'),
         controller: _controller,
         autofocus: true,
-        decoration: InputDecoration(
-          labelText: l10n.equalizerProfileNameHint,
-        ),
+        decoration: InputDecoration(labelText: l10n.equalizerProfileNameHint),
         textInputAction: TextInputAction.done,
         onSubmitted: (String value) => Navigator.of(context).pop(value),
       ),

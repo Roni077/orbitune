@@ -53,7 +53,8 @@ final class StreamingCacheManager {
           .encode(utf8.encode(trackId))
           .replaceAll('=', '');
       await for (final entity in dir.list(followLinks: false)) {
-        if (entity is File && PathUtils.basename(entity.path).startsWith(safeKey)) {
+        if (entity is File &&
+            PathUtils.basename(entity.path).startsWith(safeKey)) {
           await entity.delete();
         }
       }

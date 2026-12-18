@@ -637,18 +637,14 @@ class _RadioStationDialogState extends State<_RadioStationDialog> {
             TextField(
               key: const ValueKey<String>('radio_dialog_name'),
               controller: _nameController,
-              decoration: InputDecoration(
-                labelText: l10n.radioStationNameHint,
-              ),
+              decoration: InputDecoration(labelText: l10n.radioStationNameHint),
             ),
             const SizedBox(height: 10),
             TextField(
               key: const ValueKey<String>('radio_dialog_url'),
               controller: _urlController,
               keyboardType: TextInputType.url,
-              decoration: InputDecoration(
-                labelText: l10n.radioStationUrlHint,
-              ),
+              decoration: InputDecoration(labelText: l10n.radioStationUrlHint),
             ),
             const SizedBox(height: 10),
             TextField(

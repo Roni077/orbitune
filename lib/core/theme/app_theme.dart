@@ -237,7 +237,8 @@ abstract final class AppTheme {
   static ThemeData light({
     ColorScheme? dynamicScheme,
     bool useDynamicColor = true,
-    ThumbnailQualityPreference thumbnailQuality = ThumbnailQualityPreference.high,
+    ThumbnailQualityPreference thumbnailQuality =
+        ThumbnailQualityPreference.high,
   }) {
     final scheme = useDynamicColor && dynamicScheme != null
         ? dynamicScheme
@@ -285,7 +286,8 @@ abstract final class AppTheme {
     required bool amoled,
     ColorScheme? dynamicScheme,
     bool useDynamicColor = true,
-    ThumbnailQualityPreference thumbnailQuality = ThumbnailQualityPreference.high,
+    ThumbnailQualityPreference thumbnailQuality =
+        ThumbnailQualityPreference.high,
   }) {
     final baseScheme = amoled ? amoledDarkScheme : obsidianDarkScheme;
     final ColorScheme scheme;
@@ -378,7 +380,9 @@ abstract final class AppTheme {
 
   static MenuThemeData _buildMenuTheme(ColorScheme scheme) => MenuThemeData(
     style: MenuStyle(
-      backgroundColor: WidgetStatePropertyAll<Color>(scheme.surfaceContainerHigh),
+      backgroundColor: WidgetStatePropertyAll<Color>(
+        scheme.surfaceContainerHigh,
+      ),
       surfaceTintColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
       shape: WidgetStatePropertyAll<OutlinedBorder>(
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),

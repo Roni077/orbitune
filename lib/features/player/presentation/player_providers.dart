@@ -239,7 +239,9 @@ class PlayerNotifier extends Notifier<PlaybackStateSnapshot> {
           .getRelatedSongs(videoId);
       if (relatedRes case Success<List<YtmDiscoveryItem>>(:final value)) {
         final candidates = value
-            .where((YtmDiscoveryItem item) => item.isPlayable && item.id != track.id)
+            .where(
+              (YtmDiscoveryItem item) => item.isPlayable && item.id != track.id,
+            )
             .take(10)
             .toList(growable: false);
         for (final item in candidates) {

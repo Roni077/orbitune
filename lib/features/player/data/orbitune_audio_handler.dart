@@ -485,9 +485,7 @@ class OrbituneAudioHandler extends BaseAudioHandler
       if (!identical(_lastBroadcastQueue, snap.queue)) {
         _lastBroadcastQueue = snap.queue;
         queue.add(
-          snap.queue
-              .map((Track t) => t.toMediaItem())
-              .toList(growable: false),
+          snap.queue.map((Track t) => t.toMediaItem()).toList(growable: false),
         );
       }
 

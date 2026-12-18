@@ -978,7 +978,9 @@ class _CreateSmartPlaylistDialogState
             TextField(
               controller: _nameController,
               autofocus: true,
-              decoration: InputDecoration(labelText: l10n.queuePlaylistNameHint),
+              decoration: InputDecoration(
+                labelText: l10n.queuePlaylistNameHint,
+              ),
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<SmartPlaylistKind>(
@@ -1071,9 +1073,7 @@ class _LibraryShortcutTile extends StatelessWidget {
       color: scheme.surfaceContainer,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(tokens.cardRadius),
-        side: BorderSide(
-          color: scheme.outlineVariant.withValues(alpha: 0.35),
-        ),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.35)),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(

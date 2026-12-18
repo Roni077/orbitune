@@ -141,8 +141,7 @@ class OrbituneMiniPlayer extends ConsumerWidget {
                                         : (header.hasFailure
                                               ? l10n.errorRetry
                                               : ((track.isLiveStream &&
-                                                        header
-                                                                .liveStreamTitle !=
+                                                        header.liveStreamTitle !=
                                                             null &&
                                                         header
                                                             .liveStreamTitle!

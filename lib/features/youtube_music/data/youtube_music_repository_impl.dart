@@ -911,10 +911,7 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
         id: s.videoId,
         kind: YtmItemKind.song,
         title: s.name,
-        subtitle: _sanitizeArtistLabel(
-          s.artist.name,
-          fallback: s.album?.name,
-        ),
+        subtitle: _sanitizeArtistLabel(s.artist.name, fallback: s.album?.name),
         artistId: s.artist.artistId,
         albumName: s.album?.name,
         albumId: s.album?.albumId,
