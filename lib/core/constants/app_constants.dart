@@ -59,7 +59,7 @@ abstract final class AppConstants {
   static const Duration streamRequestTimeout = Duration(seconds: 8);
 
   /// Total ceiling allowed across multi-client audio stream fallback resolution.
-  static const Duration streamResolutionTimeout = Duration(seconds: 24);
+  static const Duration streamResolutionTimeout = Duration(seconds: 35);
 
   /// Maximum automatic reconnection attempts for interrupted remote streams.
   static const int maxReconnectAttempts = 3;

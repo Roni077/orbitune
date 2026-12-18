@@ -39,7 +39,7 @@ void main() {
     });
 
     test(
-      'falls back across androidVr -> ios -> tv -> safari and respects quality preference',
+      'falls back across unrestricted client profiles and respects quality preference',
       () async {
         final expireSeconds = currentTime.millisecondsSinceEpoch ~/ 1000 + 3600;
         final attemptedClients = <String>[];
@@ -52,17 +52,23 @@ void main() {
           ),
         ).thenAnswer((Invocation invocation) async {
           final client = invocation.namedArguments[#client] as YoutubeApiClient;
+          expect(client.payload['contentCheckOk'], isTrue);
+          expect(client.payload['racyCheckOk'], isTrue);
+          expect(
+            (client.payload['context'] as Map)['user'],
+            containsPair('lockedSafetyMode', false),
+          );
           final name = client.payload['context']?['client']?['clientName']
               ?.toString();
           attemptedClients.add(name ?? 'unknown');
 
-          if (client == YoutubeApiClient.androidVr) {
+          if (name == 'ANDROID_VR') {
             throw YoutubeExplodeException('HTTP 403 Forbidden');
           }
-          if (client == YoutubeApiClient.ios) {
+          if (name == 'TVHTML5') {
             return const <YtAudioCandidate>[];
           }
-          if (client == YoutubeApiClient.tv) {
+          if (name == 'ANDROID') {
             return <YtAudioCandidate>[
               YtAudioCandidate(
                 uri: Uri.parse(
@@ -95,12 +101,12 @@ void main() {
           quality: AudioQualityPreference.high,
         );
         expect(highRes.isSuccess, isTrue);
-        expect(highRes.valueOrNull!.clientName, 'tv');
+        expect(highRes.valueOrNull!.clientName, 'androidSdkless');
         expect(highRes.valueOrNull!.bitrateKbps, 192);
         expect(highRes.valueOrNull!.codec, AudioCodec.ogg);
         expect(
           attemptedClients,
-          equals(<String>['ANDROID', 'ANDROID_VR', 'IOS', 'TVHTML5']),
+          equals(<String>['ANDROID_VR', 'TVHTML5', 'ANDROID']),
         );
 
         // Cached hit skips client calls until near expiry.
@@ -115,7 +121,7 @@ void main() {
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
           ),
-        ).called(4);
+        ).called(3);
 
         // Advance time within 60s expiry safety margin -> triggers fresh lookup.
         currentTime = currentTime.add(const Duration(seconds: 3550));
@@ -137,7 +143,7 @@ void main() {
         when(
           () => streamClient.fetchAudioStreams(
             'vid_retry01',
-            client: YoutubeApiClient.androidSdkless,
+            client: any(named: 'client'),
             requireWatchPage: false,
           ),
         ).thenAnswer((_) async {
@@ -171,15 +177,45 @@ void main() {
     );
 
     test(
-      'stops immediately on deleted video without trying fallback clients',
+      'never short-circuits on age/region/unplayable errors and tries fallback clients',
       () async {
+        final attemptedClients = <String>[];
+
         when(
           () => streamClient.fetchAudioStreams(
-            'vid_deleted',
+            'vid_suzume',
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
           ),
-        ).thenThrow(VideoUnavailableException('Video has been deleted'));
+        ).thenAnswer((Invocation invocation) async {
+          final client = invocation.namedArguments[#client] as YoutubeApiClient;
+          final name =
+              client.payload['context']?['client']?['clientName']?.toString() ??
+              'unknown';
+          attemptedClients.add(name);
+
+          if (name == 'ANDROID_VR') {
+            throw VideoUnplayableException('Sign in to confirm your age');
+          }
+          if (name == 'TVHTML5') {
+            throw VideoUnplayableException(
+              'The uploader has not made this video available in your country.',
+            );
+          }
+          if (name == 'ANDROID') {
+            throw VideoUnavailableException('Unavailable on this client');
+          }
+          if (name == 'IOS') {
+            return <YtAudioCandidate>[
+              YtAudioCandidate(
+                uri: Uri.parse('https://audio.example.com/suzume.m4a'),
+                codec: AudioCodec.aac,
+                bitrateKbps: 128,
+              ),
+            ];
+          }
+          return const <YtAudioCandidate>[];
+        });
 
         final resolver = YtStreamResolver(
           client: streamClient,
@@ -188,50 +224,57 @@ void main() {
         );
 
         final res = await resolver.resolvePlayableStream(
-          'vid_deleted',
+          'vid_suzume',
           quality: AudioQualityPreference.high,
         );
-        expect(res.isFailure, isTrue);
-        final failure = res.failureOrNull! as StreamUnavailableFailure;
-        expect(failure.reason, StreamFailureReason.deleted);
-        verify(
-          () => streamClient.fetchAudioStreams(
-            'vid_deleted',
-            client: any(named: 'client'),
-            requireWatchPage: any(named: 'requireWatchPage'),
-          ),
-        ).called(1);
+        expect(res.isSuccess, isTrue);
+        expect(res.valueOrNull!.clientName, 'ios');
+        expect(
+          attemptedClients,
+          equals(<String>['ANDROID_VR', 'TVHTML5', 'ANDROID', 'IOS']),
+        );
       },
     );
 
     test(
-      'maps region, age, restricted, 403/SABR, interface change & network errors',
+      'maps unplayable, deleted, 403/SABR, interface change & network errors without restriction labels',
       () {
+        final ageMapped = YtStreamResolver.mapExtractionError(
+          VideoUnplayableException('Sign in to confirm your age'),
+        );
+        expect(ageMapped, isA<StreamUnavailableFailure>());
         expect(
-          (YtStreamResolver.mapExtractionError(
-                    VideoUnplayableException(
-                      'The uploader has not made this video available in your country.',
-                    ),
-                  )
-                  as StreamUnavailableFailure)
-              .reason,
-          StreamFailureReason.regionRestricted,
+          (ageMapped as StreamUnavailableFailure).reason,
+          StreamFailureReason.noAudioStream,
+        );
+        expect(ageMapped.message.toLowerCase(), isNot(contains('age')));
+        expect(ageMapped.message.toLowerCase(), isNot(contains('anonymously')));
+
+        final regionMapped = YtStreamResolver.mapExtractionError(
+          VideoUnplayableException(
+            'The uploader has not made this video available in your country.',
+          ),
         );
         expect(
-          (YtStreamResolver.mapExtractionError(
-                    VideoUnplayableException('Sign in to confirm your age'),
-                  )
-                  as StreamUnavailableFailure)
-              .reason,
-          StreamFailureReason.ageRestricted,
+          (regionMapped as StreamUnavailableFailure).reason,
+          StreamFailureReason.noAudioStream,
         );
+
         expect(
           (YtStreamResolver.mapExtractionError(
                     VideoRequiresPurchaseException(VideoId('dQw4w9WgXcQ')),
                   )
                   as StreamUnavailableFailure)
               .reason,
-          StreamFailureReason.restricted,
+          StreamFailureReason.noAudioStream,
+        );
+        expect(
+          (YtStreamResolver.mapExtractionError(
+                    VideoUnavailableException('Video has been deleted'),
+                  )
+                  as StreamUnavailableFailure)
+              .reason,
+          StreamFailureReason.deleted,
         );
         expect(
           (YtStreamResolver.mapExtractionError(

@@ -3,15 +3,6 @@ enum StreamFailureReason {
   /// The video or track has been deleted by the uploader.
   deleted,
 
-  /// The content is blocked in the user's region.
-  regionRestricted,
-
-  /// The content requires age verification or sign-in.
-  ageRestricted,
-
-  /// The content owner restricted playback on external clients.
-  restricted,
-
   /// The upstream server returned HTTP 403 or SABR challenge.
   forbiddenOrSabr,
 

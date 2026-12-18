@@ -77,12 +77,6 @@ final class ErrorHandler {
           : message,
     StreamUnavailableFailure(:final reason) => switch (reason) {
       StreamFailureReason.deleted => 'This track is no longer available.',
-      StreamFailureReason.regionRestricted =>
-        'This track is restricted in your region.',
-      StreamFailureReason.ageRestricted =>
-        'This track requires age verification and cannot play here.',
-      StreamFailureReason.restricted =>
-        'Playback for this track is restricted by the rights holder.',
       StreamFailureReason.forbiddenOrSabr =>
         'Stream temporarily blocked. Please retry in a moment.',
       StreamFailureReason.interfaceChanged =>

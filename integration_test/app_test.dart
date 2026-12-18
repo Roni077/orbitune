@@ -275,8 +275,8 @@ class _IntOfflineYtmRepo implements YouTubeMusicRepository {
     if (simulateRegionBlockOnResolve) {
       return const Result.failure(
         StreamUnavailableFailure(
-          'This track is restricted in your region.',
-          reason: StreamFailureReason.regionRestricted,
+          'No playable audio stream was found for this track.',
+          reason: StreamFailureReason.noAudioStream,
         ),
       );
     }
