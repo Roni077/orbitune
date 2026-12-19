@@ -128,6 +128,52 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Settings'), findsWidgets);
 
+        // Verify Playback & Audio, Network & Streaming, and Downloads subscreens
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_playback')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('settings_playback_screen')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('setting_audio_quality')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_network')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('settings_network_screen')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('setting_network_mode')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_downloads')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('settings_downloads_screen')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('setting_download_wifi_only')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+
         // Navigate to About screen
         final aboutLink = find.byKey(
           const ValueKey<String>('setting_about_link'),

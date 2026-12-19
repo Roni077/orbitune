@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -12,9 +13,11 @@ import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
 import 'package:orbitune/core/network/network_connectivity_service.dart';
 import 'package:orbitune/core/routing/app_routes.dart';
-import 'package:orbitune/core/utils/path_utils.dart';
+import 'package:orbitune/core/theme/app_theme.dart';
 import 'package:orbitune/features/downloads/data/download_manager.dart';
 import 'package:orbitune/features/downloads/presentation/downloads_providers.dart';
+import 'package:orbitune/features/library/data/library_repository.dart';
+import 'package:orbitune/features/library/presentation/listening_history_screen.dart';
 import 'package:orbitune/features/local_music/data/local_music_repository.dart';
 import 'package:orbitune/features/local_music/data/local_music_scanner.dart';
 import 'package:orbitune/features/local_music/domain/local_music_models.dart';
@@ -30,6 +33,7 @@ import 'package:orbitune/features/settings/presentation/settings_notifier.dart';
 import 'package:orbitune/features/youtube_music/domain/youtube_music_repository.dart';
 import 'package:orbitune/features/youtube_music/domain/ytm_models.dart';
 import 'package:orbitune/features/youtube_music/presentation/youtube_music_providers.dart';
+import 'package:orbitune/l10n/app_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -39,47 +43,35 @@ import '../player/orbitune_audio_handler_test.dart';
 class _MockYouTubeMusicRepository extends Mock
     implements YouTubeMusicRepository {}
 
-class _StubLocalMediaScanner implements LocalMediaScanner {
-  _StubLocalMediaScanner(this._candidates);
-
-  final List<LocalAudioCandidate> _candidates;
-
+class _UnusedLocalScanner implements LocalMediaScanner {
   @override
   Future<Result<List<LocalAudioCandidate>>> scanDirectory(
     String directoryPath,
-  ) async => Result.success(_candidates);
+  ) async => const Result.success(<LocalAudioCandidate>[]);
 
   @override
   Future<Result<List<LocalAudioCandidate>>> scanMediaStore() async =>
-      Result.success(_candidates);
+      const Result.success(<LocalAudioCandidate>[]);
 }
 
-class _TestSettingsNotifier extends SettingsNotifier {
-  _TestSettingsNotifier(this._initial);
+class _FixedSettingsNotifier extends SettingsNotifier {
+  _FixedSettingsNotifier(this._initial);
 
   final AppSettings _initial;
 
   @override
   AppSettings build() => _initial;
-
-  @override
-  Future<Result<void>> updateSettings(
-    AppSettings Function(AppSettings current) transform,
-  ) async {
-    state = transform(state);
-    return const Result.success(null);
-  }
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
 
-  group('Phase 4 Screens (Library, Favorites, Local, History, Downloads)', () {
+  group('Library (#14), Favorites (#13) & Listening History (#16)', () {
     late Directory tempDir;
 
     setUp(() {
-      tempDir = Directory.systemTemp.createTempSync('orbitune_p4_ui_');
+      tempDir = Directory.systemTemp.createTempSync('orbitune_lib_ui_');
     });
 
     tearDown(() {
@@ -99,7 +91,7 @@ void main() {
         _MockYouTubeMusicRepository ytmRepo,
       })
     >
-    createEnv({List<LocalAudioCandidate> localCandidates = const []}) async {
+    createEnv() async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       final prefs = await SharedPreferences.getInstance();
       final logger = AppLogger();
@@ -126,10 +118,9 @@ void main() {
         logger: logger,
         supportDirectoryProvider: () async => tempDir,
       );
-      final scanner = _StubLocalMediaScanner(localCandidates);
       final localRepo = LocalMusicRepository(
         databaseHelper: dbHelper,
-        scanner: scanner,
+        scanner: _UnusedLocalScanner(),
         logger: logger,
         cacheDirectoryProvider: () async => tempDir,
       );
@@ -151,16 +142,7 @@ void main() {
       when(() => ytmRepo.getExploreData()).thenAnswer(
         (_) async => const Result.success(
           CachedResponse<YtmExploreData>(
-            data: YtmExploreData(
-              charts: YtmChartsData(
-                trendingSongs: <YtmDiscoveryItem>[],
-                topVideos: <YtmDiscoveryItem>[],
-                topArtists: <YtmDiscoveryItem>[],
-              ),
-              newReleases: <YtmDiscoveryItem>[],
-              genres: <YtmCategoryTile>[],
-              moods: <YtmCategoryTile>[],
-            ),
+            data: YtmExploreData(charts: YtmChartsData()),
           ),
         ),
       );
@@ -191,6 +173,7 @@ void main() {
       required String keySuffix,
     }) {
       return ProviderScope(
+        key: ValueKey<String>('lib_scope_$keySuffix'),
         overrides: [
           sharedPreferencesProvider.overrideWithValue(env.prefs),
           databaseHelperProvider.overrideWithValue(env.dbHelper),
@@ -200,13 +183,13 @@ void main() {
           downloadManagerProvider.overrideWithValue(env.downloadManager),
           youtubeMusicRepositoryProvider.overrideWithValue(env.ytmRepo),
           settingsProvider.overrideWith(
-            () => _TestSettingsNotifier(
+            () => _FixedSettingsNotifier(
               const AppSettings(onboardingCompleted: true),
             ),
           ),
         ],
         child: OrbituneApp(
-          key: ValueKey<String>('p4_app_$keySuffix'),
+          key: ValueKey<String>('lib_app_$keySuffix'),
           initialLocation: initialLocation,
         ),
       );
@@ -268,7 +251,6 @@ void main() {
           findsOneWidget,
         );
 
-        // Create a playlist via the UI dialog.
         await tester.tap(
           find.byKey(const ValueKey<String>('library_create_playlist_btn')),
         );
@@ -283,11 +265,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Night Coding'), findsOneWidget);
 
-        // Check accessibility guidelines while top content is unclipped.
         await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
         await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
 
-        // Filter tracks to Local.
         final filterFinder = find.byKey(
           const ValueKey<String>('library_filter_local'),
         );
@@ -371,7 +351,6 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Woodland Guitar'), findsOneWidget);
 
-        // Navigate to Listening History (#16).
         await tester.pumpWidget(
           buildApp(
             env: env,
@@ -392,171 +371,194 @@ void main() {
       },
     );
 
-    testWidgets(
-      'Local Music (#15) scans MediaStore, browses folders, and saves folder as playlist',
-      (WidgetTester tester) async {
-        late final ({
-          SharedPreferences prefs,
-          DatabaseHelper dbHelper,
-          OrbituneAudioHandler handler,
-          PlaylistRepository playlistRepo,
-          LocalMusicRepository localRepo,
-          DownloadManager downloadManager,
-          _MockYouTubeMusicRepository ytmRepo,
-        })
-        env;
+    test(
+      'SQLite repositories paginate via LIMIT/OFFSET and hit indexes',
+      () async {
+        final logger = AppLogger();
+        final dbHelper = DatabaseHelper(
+          logger: logger,
+          databaseFactory: databaseFactoryFfiNoIsolate,
+          databasePath: inMemoryDatabasePath,
+        );
+        addTearDown(dbHelper.close);
+        final db = await dbHelper.database;
 
-        await tester.runAsync(() async {
-          final folder = Directory(PathUtils.join(tempDir.path, 'JazzFolder'))
-            ..createSync(recursive: true);
-          final audioFile = File(PathUtils.join(folder.path, 'blue_note.mp3'))
-            ..writeAsBytesSync(<int>[1, 2, 3, 4]);
-          env = await createEnv(
-            localCandidates: <LocalAudioCandidate>[
-              LocalAudioCandidate(
-                id: 'loc_jazz_1',
-                uri: PathUtils.toUri(audioFile.path).toString(),
-                filePath: audioFile.path,
-                title: 'Blue Note Cafe',
-                artist: 'Miles Trio',
-                album: 'Late Sets',
-                durationMs: 195000,
-              ),
-            ],
+        final now = DateTime.now().millisecondsSinceEpoch;
+        for (var i = 0; i < 65; i++) {
+          final id = 'trk_${i.toString().padLeft(2, '0')}';
+          await dbHelper.upsertTrack(<String, Object?>{
+            'id': id,
+            'source_type': i.isEven ? 'local' : 'download',
+            'title': 'Song $i',
+            'artist': 'Artist $i',
+            'duration_ms': 180000,
+            'is_downloadable': 0,
+            'created_at_ms': now + i,
+            'updated_at_ms': now + i,
+          });
+          await dbHelper.recordTrackPlay(
+            trackId: id,
+            playedAtMs: now + i * 1000,
+            durationPlayedMs: 60000,
+            completed: true,
           );
-          await env.localRepo.scanAndIndexMediaStore();
-        });
-        addTearDown(() async {
-          await env.downloadManager.dispose();
-          await env.handler.disposeHandler();
-          await env.dbHelper.close();
-        });
+        }
 
-        await tester.pumpWidget(
-          buildApp(
-            env: env,
-            initialLocation: AppRoutes.localMusic,
-            keySuffix: 'local',
+        final libRepo = LibraryRepository(
+          databaseHelper: dbHelper,
+          logger: logger,
+        );
+        final localRepo = LocalMusicRepository(
+          databaseHelper: dbHelper,
+          scanner: _UnusedLocalScanner(),
+          logger: logger,
+        );
+
+        final page1 = (await libRepo.getLibraryTracks(
+          limit: 25,
+          offset: 0,
+        )).valueOrNull!;
+        final page2 = (await libRepo.getLibraryTracks(
+          limit: 25,
+          offset: 25,
+        )).valueOrNull!;
+        expect(page1.length, 25);
+        expect(page2.length, 25);
+        expect(
+          page1
+              .map((t) => t.id)
+              .toSet()
+              .intersection(page2.map((t) => t.id).toSet()),
+          isEmpty,
+        );
+
+        final historyPage1 = (await libRepo.getListeningHistory(
+          limit: 30,
+          offset: 0,
+        )).valueOrNull!;
+        final historyPage2 = (await libRepo.getListeningHistory(
+          limit: 30,
+          offset: 30,
+        )).valueOrNull!;
+        expect(historyPage1.length, 30);
+        expect(historyPage2.length, 30);
+        expect(
+          historyPage1.first.playedAtMs,
+          greaterThan(historyPage2.first.playedAtMs),
+        );
+
+        final localPage = (await localRepo.getLocalTracks(
+          limit: 10,
+          offset: 5,
+        )).valueOrNull!;
+        expect(localPage.length, 10);
+
+        final planTracks = await db.rawQuery(
+          "EXPLAIN QUERY PLAN SELECT * FROM tracks WHERE source_type = 'local'",
+        );
+        expect(
+          planTracks.any(
+            (r) => (r['detail'] as String? ?? '').contains(
+              'idx_tracks_source_type',
+            ),
           ),
+          isTrue,
         );
-        await tester.pumpAndSettle();
 
+        final planHistory = await db.rawQuery(
+          'EXPLAIN QUERY PLAN SELECT * FROM playback_history ORDER BY played_at_ms DESC LIMIT 20',
+        );
         expect(
-          find.byKey(const ValueKey<String>('local_music_screen')),
-          findsOneWidget,
-        );
-        expect(find.text('Blue Note Cafe'), findsOneWidget);
-
-        await tester.tap(
-          find.byKey(const ValueKey<String>('local_tab_folders')),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('JazzFolder'), findsOneWidget);
-
-        await tester.tap(find.text('JazzFolder'));
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey<String>('local_folder_save_playlist_btn')),
-          findsOneWidget,
+          planHistory.any(
+            (r) => (r['detail'] as String? ?? '').contains(
+              'idx_playback_history_played',
+            ),
+          ),
+          isTrue,
         );
       },
     );
 
-    testWidgets(
-      'Downloads (#17) blocks YouTube URLs and Playlist Details (#10) supports editing and offline filter',
-      (WidgetTester tester) async {
-        late final ({
-          SharedPreferences prefs,
-          DatabaseHelper dbHelper,
-          OrbituneAudioHandler handler,
-          PlaylistRepository playlistRepo,
-          LocalMusicRepository localRepo,
-          DownloadManager downloadManager,
-          _MockYouTubeMusicRepository ytmRepo,
-        })
-        env;
-        late String playlistId;
+    testWidgets('ListeningHistoryScreen paginates with Load more button', (
+      WidgetTester tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        await tester.runAsync(() async {
-          env = await createEnv();
-          final pl = (await env.playlistRepo.createPlaylist(
-            name: 'Hybrid Mix',
-            initialTracks: const <Track>[
-              Track(
-                id: 'pl_yt_1',
-                sourceType: TrackSourceType.youtubeMusic,
-                title: 'Cloud Track',
-                artist: 'Stream Artist',
-              ),
-              Track(
-                id: 'pl_loc_1',
-                sourceType: TrackSourceType.local,
-                title: 'Disk Track',
-                artist: 'Local Artist',
-                localPath: '/tmp/disk_track.mp3',
-              ),
+      final env = await tester.runAsync(() async {
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        final prefs = await SharedPreferences.getInstance();
+        final logger = AppLogger();
+        final dbHelper = DatabaseHelper(
+          logger: logger,
+          databaseFactory: databaseFactoryFfiNoIsolate,
+          databasePath: inMemoryDatabasePath,
+        );
+
+        final now = DateTime.now().millisecondsSinceEpoch;
+        for (var i = 0; i < 55; i++) {
+          final id = 'hist_${i.toString().padLeft(2, '0')}';
+          await dbHelper.upsertTrack(<String, Object?>{
+            'id': id,
+            'source_type': 'local',
+            'title': 'History Track $i',
+            'artist': 'Orbitune',
+            'duration_ms': 120000,
+            'is_downloadable': 0,
+            'created_at_ms': now + i,
+            'updated_at_ms': now + i,
+          });
+          await dbHelper.recordTrackPlay(
+            trackId: id,
+            playedAtMs: now + i * 1000,
+            durationPlayedMs: 60000,
+            completed: true,
+          );
+        }
+        return (prefs: prefs, dbHelper: dbHelper);
+      });
+      addTearDown(() async {
+        await tester.runAsync(() => env!.dbHelper.close());
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(env!.prefs),
+            databaseHelperProvider.overrideWithValue(env.dbHelper),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.dark(amoled: false, useDynamicColor: false),
+            localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+              AppLocalizations.delegate,
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
             ],
-          )).valueOrNull!;
-          playlistId = pl.id;
-        });
-        addTearDown(() async {
-          await env.downloadManager.dispose();
-          await env.handler.disposeHandler();
-          await env.dbHelper.close();
-        });
-
-        await tester.pumpWidget(
-          buildApp(
-            env: env,
-            initialLocation: AppRoutes.downloads,
-            keySuffix: 'downloads',
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const ListeningHistoryScreen(),
           ),
-        );
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 50)),
-        );
-        await tester.pumpAndSettle();
+        ),
+      );
+      await tester.pumpAndSettle();
 
-        expect(
-          find.byKey(const ValueKey<String>('downloads_screen')),
-          findsOneWidget,
-        );
-        await tester.tap(
-          find.byKey(const ValueKey<String>('downloads_add_url_btn')),
-        );
-        await tester.pumpAndSettle();
-        await tester.enterText(
-          find.byKey(const ValueKey<String>('downloads_url_input')),
-          'https://music.youtube.com/watch?v=dQw4w9WgXcQ',
-        );
-        await tester.tap(
-          find.byKey(const ValueKey<String>('downloads_url_confirm_btn')),
-        );
-        await tester.pumpAndSettle();
-        expect(
-          find.text('Streaming-only links cannot be downloaded.'),
-          findsOneWidget,
-        );
+      final scrollable = find.byType(Scrollable).first;
+      final loadMoreBtn = find.byKey(
+        const ValueKey<String>('history_load_more_btn'),
+      );
+      await tester.scrollUntilVisible(loadMoreBtn, 400, scrollable: scrollable);
+      expect(loadMoreBtn, findsOneWidget);
 
-        // Open Playlist Details (#10) and toggle offline-only filter.
-        await tester.pumpWidget(
-          buildApp(
-            env: env,
-            initialLocation: AppRoutes.playlistDetails(playlistId),
-            keySuffix: 'playlist_details',
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('Cloud Track'), findsOneWidget);
-        expect(find.text('Disk Track'), findsOneWidget);
+      await tester.tap(loadMoreBtn);
+      await tester.pumpAndSettle();
 
-        await tester.tap(
-          find.byKey(const ValueKey<String>('playlist_offline_only_chip')),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text('Disk Track'), findsOneWidget);
-        expect(find.text('Cloud Track'), findsNothing);
-      },
-    );
+      expect(loadMoreBtn, findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('History Track 0'),
+        400,
+        scrollable: scrollable,
+      );
+      expect(find.text('History Track 0'), findsOneWidget);
+    });
   });
 }

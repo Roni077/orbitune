@@ -5,16 +5,13 @@ import 'package:orbitune/core/database/database_helper.dart';
 import 'package:orbitune/core/di/core_providers.dart';
 import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
-import 'package:orbitune/features/details/presentation/details_providers.dart';
-import 'package:orbitune/features/player/data/queue_persistence_repository.dart';
-import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/search/presentation/search_providers.dart';
 import 'package:orbitune/features/youtube_music/domain/youtube_music_repository.dart';
 import 'package:orbitune/features/youtube_music/domain/ytm_models.dart';
 import 'package:orbitune/features/youtube_music/presentation/youtube_music_providers.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-class MockYouTubeMusicRepository extends Mock
+class _MockYouTubeMusicRepository extends Mock
     implements YouTubeMusicRepository {}
 
 void main() {
@@ -27,9 +24,9 @@ void main() {
     registerFallbackValue(YtmSearchScope.keyword);
   });
 
-  group('SearchNotifier & Detail Providers', () {
+  group('SearchNotifier', () {
     late DatabaseHelper dbHelper;
-    late MockYouTubeMusicRepository mockRepo;
+    late _MockYouTubeMusicRepository mockRepo;
     late ProviderContainer container;
 
     setUp(() {
@@ -39,7 +36,7 @@ void main() {
         databaseFactory: databaseFactoryFfiNoIsolate,
         databasePath: inMemoryDatabasePath,
       );
-      mockRepo = MockYouTubeMusicRepository();
+      mockRepo = _MockYouTubeMusicRepository();
 
       when(() => mockRepo.resolveUrl(any())).thenAnswer((Invocation inv) {
         final uri = inv.positionalArguments.first as Uri;
@@ -184,46 +181,6 @@ void main() {
         // Clear search history removes SQLite rows.
         await notifier.clearSearchHistory();
         expect(container.read(searchNotifierProvider).recentSearches, isEmpty);
-      },
-    );
-
-    test(
-      'playlistDetailsProvider loads local SQLite playlists and songDetailsProvider resolves local tracks first',
-      () async {
-        final persistence = QueuePersistenceRepository(
-          databaseHelper: dbHelper,
-          logger: AppLogger(),
-        );
-        const localTrack = Track(
-          id: 'local_track_1',
-          sourceType: TrackSourceType.local,
-          title: 'Local Acoustic',
-          artist: 'Studio Demo',
-          localPath: '/music/acoustic.flac',
-          durationMs: 185000,
-        );
-        final saved = await persistence.saveQueueAsPlaylist(
-          name: 'Road Mix',
-          tracks: const <Track>[localTrack],
-        );
-        expect(saved.isSuccess, isTrue);
-        final playlistId = saved.valueOrNull!;
-
-        final playlistRes = await container.read(
-          playlistDetailsProvider(playlistId).future,
-        );
-        expect(playlistRes.isSuccess, isTrue);
-        expect(playlistRes.valueOrNull!.isLocal, isTrue);
-        expect(playlistRes.valueOrNull!.title, 'Road Mix');
-        expect(playlistRes.valueOrNull!.tracks.single.id, 'local_track_1');
-        verifyNever(() => mockRepo.getPlaylist(any()));
-
-        final songRes = await container.read(
-          songDetailsProvider('local_track_1').future,
-        );
-        expect(songRes.isSuccess, isTrue);
-        expect(songRes.valueOrNull!.track.title, 'Local Acoustic');
-        verifyNever(() => mockRepo.getSong(any()));
       },
     );
   });

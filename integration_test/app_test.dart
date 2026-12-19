@@ -302,7 +302,7 @@ void main() {
 
   group('Orbitune End-to-End Integration Suite', () {
     testWidgets(
-      'Cold launch -> Onboarding -> 4-tab & Drawer navigation + Settings persistence',
+      'Cold launch -> Onboarding -> 4-tab navigation & Settings persistence',
       (WidgetTester tester) async {
         await tester.binding.setSurfaceSize(const Size(390, 844));
 

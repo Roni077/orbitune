@@ -1,9 +1,17 @@
+import 'dart:io';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orbitune/core/database/database_helper.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
+import 'package:orbitune/core/network/network_connectivity_service.dart';
 import 'package:orbitune/features/player/data/queue_persistence_repository.dart';
 import 'package:orbitune/features/player/domain/track.dart';
+import 'package:orbitune/features/player/presentation/player_providers.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'dual_audio_playback_engine_test.dart';
+import 'orbitune_audio_handler_test.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -107,5 +115,79 @@ void main() {
         expect(plTracks.length, 2);
       },
     );
+
+    test('persists queue across DB reopen after v1->v2 migration', () async {
+      final tempDir = await Directory.systemTemp.createTemp('orbitune_reopen_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final dbPath = '${tempDir.path}/reopen.db';
+      final audioFile = File('${tempDir.path}/offline.mp3');
+      await audioFile.writeAsBytes(const <int>[0x49, 0x44, 0x33]);
+      final logger = AppLogger();
+
+      final v1 = DatabaseHelper(
+        logger: logger,
+        databaseFactory: databaseFactoryFfiNoIsolate,
+        databasePath: dbPath,
+        schemaVersion: 1,
+      );
+      await v1.database;
+      await v1.close();
+
+      final db1 = DatabaseHelper(
+        logger: logger,
+        databaseFactory: databaseFactoryFfiNoIsolate,
+        databasePath: dbPath,
+      );
+      final h1 = createOrbituneAudioHandler(
+        databaseHelper: db1,
+        logger: logger,
+        connectivityService: NetworkConnectivityService(
+          checkOverride: () async => <ConnectivityResult>[
+            ConnectivityResult.wifi,
+          ],
+        ),
+        sessionAdapter: FakeAudioSessionAdapter(),
+        cacheDirectoryProvider: () async => tempDir,
+        playerFactory: (_) => FakeAudioEnginePlayer(),
+      );
+      final playRes = await h1.playTracks(<Track>[
+        Track(
+          id: 'offline_1',
+          sourceType: TrackSourceType.local,
+          title: 'Offline Synthwave',
+          artist: 'Orbitune',
+          durationMs: 180000,
+          localPath: audioFile.path,
+        ),
+      ]);
+      expect(playRes.isSuccess, isTrue);
+      await h1.handleAppBackgrounded();
+      await h1.disposeHandler();
+      await db1.close();
+
+      final db2 = DatabaseHelper(
+        logger: logger,
+        databaseFactory: databaseFactoryFfiNoIsolate,
+        databasePath: dbPath,
+      );
+      addTearDown(db2.close);
+      final h2 = createOrbituneAudioHandler(
+        databaseHelper: db2,
+        logger: logger,
+        connectivityService: NetworkConnectivityService(
+          checkOverride: () async => const <ConnectivityResult>[],
+        ),
+        sessionAdapter: FakeAudioSessionAdapter(),
+        cacheDirectoryProvider: () async => tempDir,
+        playerFactory: (_) => FakeAudioEnginePlayer(),
+      );
+      addTearDown(h2.disposeHandler);
+
+      await h2.restorePersistedQueueIfEmpty();
+      expect(h2.currentSnapshot.currentTrack?.title, 'Offline Synthwave');
+
+      final rows = await (await db2.database).query('queue_state');
+      expect(rows.length, 1);
+    });
   });
 }

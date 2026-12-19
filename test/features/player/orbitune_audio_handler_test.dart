@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
@@ -14,6 +15,7 @@ import 'package:orbitune/features/player/data/streaming_cache_manager.dart';
 import 'package:orbitune/features/player/data/streaming_source_builder.dart';
 import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/player/domain/track_stream_resolver.dart';
+import 'package:orbitune/features/player/presentation/player_providers.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -177,6 +179,75 @@ void main() {
 
         await handler.handleAppBackgrounded();
         expect(handler.currentSnapshot.playing, isFalse);
+      },
+    );
+
+    test(
+      'sleep timer pauses playback & releases idle standby buffers',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('orbitune_slp_');
+        addTearDown(() => tempDir.delete(recursive: true));
+
+        final sleepPlayers = <FakeAudioEnginePlayer>[];
+        final sleepHandler = createOrbituneAudioHandler(
+          databaseHelper: dbHelper,
+          logger: AppLogger(),
+          connectivityService: NetworkConnectivityService(
+            checkOverride: () async => <ConnectivityResult>[
+              ConnectivityResult.wifi,
+            ],
+          ),
+          sessionAdapter: FakeAudioSessionAdapter(),
+          cacheDirectoryProvider: () async => tempDir,
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            sleepPlayers.add(p);
+            return p;
+          },
+        );
+        addTearDown(sleepHandler.disposeHandler);
+
+        await sleepHandler.playTracks(const <Track>[
+          Track(
+            id: 't1',
+            sourceType: TrackSourceType.directUrl,
+            title: 'Sleep Track 1',
+            artist: 'Orbitune',
+            durationMs: 120000,
+            streamUri: 'https://example.com/t1.mp3',
+          ),
+          Track(
+            id: 't2',
+            sourceType: TrackSourceType.directUrl,
+            title: 'Sleep Track 2',
+            artist: 'Orbitune',
+            durationMs: 120000,
+            streamUri: 'https://example.com/t2.mp3',
+          ),
+        ]);
+        expect(sleepHandler.currentSnapshot.playing, isTrue);
+
+        sleepHandler.startSleepTimer(const Duration(milliseconds: 60));
+        expect(sleepHandler.sleepTimerState.isActive, isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 140));
+        expect(sleepHandler.sleepTimerState.isActive, isFalse);
+        expect(sleepHandler.currentSnapshot.playing, isFalse);
+
+        await sleepHandler.handleAppBackgrounded();
+        expect(sleepPlayers[1].loadedSources, isEmpty);
+
+        await sleepHandler.play();
+        sleepHandler.setStopAfterCurrentTrack(true);
+        expect(sleepHandler.sleepTimerState.stopAfterCurrentTrack, isTrue);
+        sleepPlayers[0].emitCompleted();
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(sleepHandler.sleepTimerState.isActive, isFalse);
+        expect(sleepHandler.currentSnapshot.playing, isFalse);
+
+        sleepHandler.startSleepTimer(const Duration(minutes: 15));
+        expect(sleepHandler.sleepTimerState.isActive, isTrue);
+        sleepHandler.cancelSleepTimer();
+        expect(sleepHandler.sleepTimerState.isActive, isFalse);
       },
     );
   });
