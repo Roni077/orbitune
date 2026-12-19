@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/network/network_connectivity_service.dart';
 import 'package:orbitune/core/utils/path_utils.dart';
+import 'package:orbitune/features/player/data/bounded_range_audio_source.dart';
 import 'package:orbitune/features/player/data/streaming_format_detector.dart';
 import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
@@ -16,6 +17,13 @@ final class ResolvedTrackSource {
     this.headers,
     this.isLiveStream = false,
     this.isCacheable = false,
+    this.requiresBoundedRanges = false,
+    this.contentLength,
+    this.mimeType,
+    this.clientName,
+    this.artist,
+    this.durationMs,
+    this.onRefreshStream,
   });
 
   /// Final playable URI (`file://`, `content://`, `http://`, or `https://`).
@@ -32,14 +40,36 @@ final class ResolvedTrackSource {
 
   /// Whether progressive disk caching may safely be used for this stream.
   final bool isCacheable;
+
+  /// Whether upstream CDN requires bounded `Range: bytes=start-end` requests.
+  final bool requiresBoundedRanges;
+
+  /// Total byte length (`clen`), when known.
+  final int? contentLength;
+
+  /// Upstream MIME type (e.g., `audio/mp4`, `audio/webm`), when known.
+  final String? mimeType;
+
+  /// Client profile identifier that resolved this stream, if applicable.
+  final String? clientName;
+
+  /// Optional resolved artist/author label for metadata backfill.
+  final String? artist;
+
+  /// Optional resolved duration in milliseconds for metadata backfill.
+  final int? durationMs;
+
+  /// Optional mid-stream refresh callback when a chunk encounters `403`/`410`.
+  final StreamRefreshCallback? onRefreshStream;
 }
 
 /// Optional delegate resolved in Phase 3 for lazy stream lookup.
 typedef YouTubeStreamResolverDelegate =
     Future<Result<ResolvedTrackSource>> Function(
       Track track,
-      AudioQualityPreference quality,
-    );
+      AudioQualityPreference quality, {
+      bool forceRefresh,
+    });
 
 /// Resolves a domain [Track] into a concrete playable [ResolvedTrackSource]
 /// while enforcing network policies and source separation.
@@ -55,6 +85,14 @@ abstract interface class TrackStreamResolver {
   /// Invalidates any cached stream URL for [trackId] so the next resolution
   /// fetches a fresh URL.
   void invalidate(String trackId) {}
+
+  /// Records that a previously resolved [clientName] / [codec] failed during
+  /// playback so the next resolution rotates to another client or codec.
+  void reportStreamFailure(
+    String trackId, {
+    String? clientName,
+    AudioCodec? codec,
+  }) {}
 }
 
 /// Default Phase 2 [TrackStreamResolver] supporting local files, downloaded
@@ -66,15 +104,27 @@ final class DefaultTrackStreamResolver implements TrackStreamResolver {
     required this._connectivityService,
     this._youTubeDelegate,
     this._onInvalidateTrack,
+    this._onReportFailure,
   });
 
   final NetworkConnectivityService _connectivityService;
   final YouTubeStreamResolverDelegate? _youTubeDelegate;
   final void Function(String trackId)? _onInvalidateTrack;
+  final void Function(String trackId, {String? clientName, AudioCodec? codec})?
+  _onReportFailure;
 
   @override
   void invalidate(String trackId) {
     _onInvalidateTrack?.call(trackId);
+  }
+
+  @override
+  void reportStreamFailure(
+    String trackId, {
+    String? clientName,
+    AudioCodec? codec,
+  }) {
+    _onReportFailure?.call(trackId, clientName: clientName, codec: codec);
   }
 
   @override
@@ -242,7 +292,7 @@ final class DefaultTrackStreamResolver implements TrackStreamResolver {
           invalidate(track.externalId!);
         }
       }
-      return delegate(track, effectiveQuality);
+      return delegate(track, effectiveQuality, forceRefresh: forceRefresh);
     }
 
     return const Result.failure(

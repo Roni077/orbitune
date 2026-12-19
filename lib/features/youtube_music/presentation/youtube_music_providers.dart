@@ -8,6 +8,7 @@ import 'package:orbitune/features/player/presentation/player_providers.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
 import 'package:orbitune/features/youtube_music/data/hive_metadata_cache.dart';
 import 'package:orbitune/features/youtube_music/data/youtube_music_repository_impl.dart';
+import 'package:orbitune/features/youtube_music/data/yt_session_bridge.dart';
 import 'package:orbitune/features/youtube_music/data/yt_stream_resolver.dart';
 import 'package:orbitune/features/youtube_music/data/ytm_client_adapter.dart';
 import 'package:orbitune/features/youtube_music/domain/youtube_music_repository.dart';
@@ -32,11 +33,18 @@ final ytmClientAdapterProvider = Provider<YtMusicClientAdapter>(
   (Ref ref) => DartYtMusicClientAdapter(),
 );
 
+/// Provides the platform headless WebView session bridge.
+final youTubeSessionBridgeProvider = Provider<YouTubeSessionBridge>(
+  (Ref ref) => const MethodChannelYouTubeSessionBridge(),
+);
+
 /// Provides the lazy [YtStreamResolver] backed by `youtube_explode_dart`.
 final ytStreamResolverProvider = Provider<YtStreamResolver>((Ref ref) {
+  final bridge = ref.watch(youTubeSessionBridgeProvider);
   final resolver = YtStreamResolver(
-    client: YoutubeExplodeStreamClient(),
+    client: YoutubeExplodeStreamClient(sessionBridge: bridge),
     logger: ref.watch(appLoggerProvider),
+    sessionBridge: bridge,
   );
   ref.onDispose(resolver.dispose);
   return resolver;
@@ -56,15 +64,22 @@ final youtubeMusicRepositoryProvider = Provider<YouTubeMusicRepository>(
 /// Builds a [YouTubeStreamResolverDelegate] bridging [YouTubeMusicRepository]
 /// lazy play-time resolution into [DefaultTrackStreamResolver].
 YouTubeStreamResolverDelegate createYouTubeStreamDelegate(
-  YouTubeMusicRepository repository,
-) {
-  return (Track track, AudioQualityPreference quality) async {
+  YouTubeMusicRepository repository, {
+  void Function(String trackId, {String? clientName, AudioCodec? codec})?
+  onReportFailure,
+}) {
+  return (
+    Track track,
+    AudioQualityPreference quality, {
+    bool forceRefresh = false,
+  }) async {
     final videoId = (track.externalId != null && track.externalId!.isNotEmpty)
         ? track.externalId!
         : track.id;
     final res = await repository.resolvePlayableStream(
       videoId,
       quality: quality,
+      forceRefresh: forceRefresh,
     );
     return res.fold(
       onSuccess: (YtmPlayableStream stream) => Result.success(
@@ -73,7 +88,41 @@ YouTubeStreamResolverDelegate createYouTubeStreamDelegate(
           codec: stream.codec,
           headers: stream.headers,
           isLiveStream: stream.isHls,
-          isCacheable: !stream.isHls,
+          isCacheable: false,
+          requiresBoundedRanges: !stream.isHls,
+          contentLength: stream.contentLength,
+          mimeType: stream.mimeType,
+          clientName: stream.clientName,
+          artist: stream.artist,
+          durationMs: stream.durationMs,
+          onRefreshStream: ({String? failedClientName}) async {
+            onReportFailure?.call(
+              videoId,
+              clientName: failedClientName ?? stream.clientName,
+              codec: stream.codec,
+            );
+            final refreshed = await repository.resolvePlayableStream(
+              videoId,
+              quality: quality,
+              forceRefresh: true,
+            );
+            return refreshed.fold(
+              onSuccess: (YtmPlayableStream next) => ResolvedTrackSource(
+                uri: next.uri,
+                codec: next.codec,
+                headers: next.headers,
+                isLiveStream: next.isHls,
+                isCacheable: false,
+                requiresBoundedRanges: !next.isHls,
+                contentLength: next.contentLength,
+                mimeType: next.mimeType,
+                clientName: next.clientName,
+                artist: next.artist,
+                durationMs: next.durationMs,
+              ),
+              onFailure: (_) => null,
+            );
+          },
         ),
       ),
       onFailure: Result.failure,
@@ -83,11 +132,19 @@ YouTubeStreamResolverDelegate createYouTubeStreamDelegate(
 
 /// Provides the [YouTubeStreamResolverDelegate] wired into [audioHandlerProvider].
 final youTubeStreamDelegateProvider = Provider<YouTubeStreamResolverDelegate>(
-  (Ref ref) =>
-      createYouTubeStreamDelegate(ref.watch(youtubeMusicRepositoryProvider)),
+  (Ref ref) => createYouTubeStreamDelegate(
+    ref.watch(youtubeMusicRepositoryProvider),
+    onReportFailure: ref.watch(youTubeStreamReportFailureProvider),
+  ),
 );
 
 /// Callback invalidating cached stream URLs for a given track ID.
 final youTubeStreamInvalidateProvider = Provider<void Function(String)>(
   (Ref ref) => ref.watch(ytStreamResolverProvider).invalidate,
 );
+
+/// Callback recording failed stream client/codec pairs for retry rotation.
+final youTubeStreamReportFailureProvider =
+    Provider<void Function(String, {String? clientName, AudioCodec? codec})>(
+      (Ref ref) => ref.watch(ytStreamResolverProvider).reportFailure,
+    );

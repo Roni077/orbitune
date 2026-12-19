@@ -530,5 +530,107 @@ void main() {
         expect(engine.state.playing, isFalse);
       },
     );
+
+    test(
+      'backfills Unknown Artist & 0ms duration and reports failing client/codec on retry',
+      () async {
+        final players = <FakeAudioEnginePlayer>[];
+        final reportedFailures =
+            <({String id, String? client, AudioCodec? codec})>[];
+        final resolver = _EnrichingTrackingResolver(
+          onReportFailure:
+              (String id, {String? clientName, AudioCodec? codec}) {
+                reportedFailures.add((
+                  id: id,
+                  client: clientName,
+                  codec: codec,
+                ));
+              },
+        );
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: resolver,
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: AppLogger()),
+          ),
+          logger: AppLogger(),
+          playerFactory: (BufferProfile profile) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+          retryDelayBuilder: (_) => const Duration(milliseconds: 5),
+        );
+        addTearDown(engine.dispose);
+
+        await engine.playTrack(
+          const Track(
+            id: 'd8ko_IqL7q8',
+            sourceType: TrackSourceType.youtubeMusic,
+            externalId: 'd8ko_IqL7q8',
+            title: 'Aaro Ekbar',
+            artist: 'Unknown Artist',
+            durationMs: 0,
+          ),
+        );
+
+        expect(engine.state.currentTrack?.artist, 'Rupam Islam & Fossils');
+        expect(engine.state.currentTrack?.durationMs, 405000);
+        expect(engine.state.currentTrack?.codec, AudioCodec.ogg);
+
+        players[0].throwOnSetSources = true;
+        players[0].emitError(Exception('HTTP 403'));
+        await engine.stateStream
+            .firstWhere((PlaybackStateSnapshot s) => s.isReconnecting)
+            .timeout(const Duration(seconds: 2));
+        players[0].throwOnSetSources = false;
+        await engine.stateStream
+            .firstWhere(
+              (PlaybackStateSnapshot s) =>
+                  !s.isReconnecting && s.status == PlayerStatus.ready,
+            )
+            .timeout(const Duration(seconds: 2));
+
+        expect(reportedFailures, isNotEmpty);
+        expect(reportedFailures.first.client, 'androidSdkless');
+        expect(reportedFailures.first.codec, AudioCodec.ogg);
+      },
+    );
   });
+}
+
+final class _EnrichingTrackingResolver implements TrackStreamResolver {
+  _EnrichingTrackingResolver({required this.onReportFailure});
+
+  final void Function(String trackId, {String? clientName, AudioCodec? codec})
+  onReportFailure;
+
+  @override
+  void invalidate(String trackId) {}
+
+  @override
+  void reportStreamFailure(
+    String trackId, {
+    String? clientName,
+    AudioCodec? codec,
+  }) {
+    onReportFailure(trackId, clientName: clientName, codec: codec);
+  }
+
+  @override
+  Future<Result<ResolvedTrackSource>> resolve(
+    Track track, {
+    required AudioQualityPreference quality,
+    required StreamingNetworkMode networkMode,
+    bool forceRefresh = false,
+  }) async {
+    return Result.success(
+      ResolvedTrackSource(
+        uri: Uri.parse('https://example.com/audio'),
+        codec: forceRefresh ? AudioCodec.aac : AudioCodec.ogg,
+        clientName: forceRefresh ? 'ios' : 'androidSdkless',
+        artist: 'Rupam Islam & Fossils',
+        durationMs: 405000,
+      ),
+    );
+  }
 }

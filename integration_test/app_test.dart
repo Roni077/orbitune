@@ -271,6 +271,7 @@ class _IntOfflineYtmRepo implements YouTubeMusicRepository {
   Future<Result<YtmPlayableStream>> resolvePlayableStream(
     String videoId, {
     required AudioQualityPreference quality,
+    bool forceRefresh = false,
   }) async {
     if (simulateRegionBlockOnResolve) {
       return const Result.failure(

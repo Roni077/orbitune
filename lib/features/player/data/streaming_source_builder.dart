@@ -1,4 +1,5 @@
 import 'package:just_audio/just_audio.dart';
+import 'package:orbitune/features/player/data/bounded_range_audio_source.dart';
 import 'package:orbitune/features/player/data/streaming_cache_manager.dart';
 import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/player/domain/track_stream_resolver.dart';
@@ -63,6 +64,19 @@ final class StreamingSourceBuilder {
     required int maxCacheSizeMb,
   }) async {
     final mediaItem = track.toMediaItem();
+
+    if (resolved.requiresBoundedRanges &&
+        (resolved.uri.scheme == 'http' || resolved.uri.scheme == 'https')) {
+      return BoundedRangeAudioSource(
+        uri: resolved.uri,
+        headers: resolved.headers,
+        contentLength: resolved.contentLength,
+        mimeType: resolved.mimeType,
+        clientName: resolved.clientName,
+        onRefreshStream: resolved.onRefreshStream,
+        tag: mediaItem,
+      );
+    }
 
     if (resolved.isCacheable &&
         maxCacheSizeMb > 0 &&

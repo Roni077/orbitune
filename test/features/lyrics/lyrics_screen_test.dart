@@ -89,6 +89,7 @@ class _StubYtmRepo implements YouTubeMusicRepository {
   Future<Result<YtmPlayableStream>> resolvePlayableStream(
     String videoId, {
     required AudioQualityPreference quality,
+    bool forceRefresh = false,
   }) async => const Result.failure(NetworkFailure('Offline', isOffline: true));
 
   @override

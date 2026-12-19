@@ -67,6 +67,7 @@ abstract interface class YouTubeMusicRepository {
   Future<Result<YtmPlayableStream>> resolvePlayableStream(
     String videoId, {
     required AudioQualityPreference quality,
+    bool forceRefresh = false,
   });
 
   /// Clears cached YouTube Music metadata and short-lived stream entries.

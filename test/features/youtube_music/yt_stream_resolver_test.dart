@@ -6,6 +6,7 @@ import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
 import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
+import 'package:orbitune/features/youtube_music/data/yt_session_bridge.dart';
 import 'package:orbitune/features/youtube_music/data/yt_stream_resolver.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
@@ -288,5 +289,144 @@ void main() {
         );
       },
     );
+
+    test(
+      'rotates away from reported failing client/codec and propagates videoDetails metadata',
+      () async {
+        when(
+          () => streamClient.fetchAudioStreams(
+            'vid_rotate',
+            client: any(named: 'client'),
+            requireWatchPage: any(named: 'requireWatchPage'),
+          ),
+        ).thenAnswer((Invocation invocation) async {
+          final client = invocation.namedArguments[#client] as YoutubeApiClient;
+          final name =
+              client.payload['context']?['client']?['clientName']?.toString() ??
+              'unknown';
+          if (name == 'ANDROID_VR') {
+            return <YtAudioCandidate>[
+              YtAudioCandidate(
+                uri: Uri.parse('https://audio.example.com/vr_opus.webm'),
+                codec: AudioCodec.ogg,
+                bitrateKbps: 160,
+                contentLength: 4342291,
+                mimeType: 'audio/webm',
+                artist: 'Anupam Roy',
+                durationMs: 245000,
+              ),
+              YtAudioCandidate(
+                uri: Uri.parse('https://audio.example.com/vr_aac.m4a'),
+                codec: AudioCodec.aac,
+                bitrateKbps: 128,
+                contentLength: 4120243,
+                mimeType: 'audio/mp4',
+                artist: 'Anupam Roy',
+                durationMs: 245000,
+              ),
+            ];
+          }
+          if (name == 'ANDROID') {
+            return <YtAudioCandidate>[
+              YtAudioCandidate(
+                uri: Uri.parse('https://audio.example.com/android_aac.m4a'),
+                codec: AudioCodec.aac,
+                bitrateKbps: 128,
+                contentLength: 4120243,
+                mimeType: 'audio/mp4',
+                artist: 'Anupam Roy',
+                durationMs: 245000,
+              ),
+            ];
+          }
+          return const <YtAudioCandidate>[];
+        });
+
+        final resolver = YtStreamResolver(
+          client: streamClient,
+          logger: logger,
+          delay: (_) async {},
+        );
+
+        final first = await resolver.resolvePlayableStream(
+          'vid_rotate',
+          quality: AudioQualityPreference.high,
+        );
+        expect(first.isSuccess, isTrue);
+        expect(first.valueOrNull!.clientName, 'androidVr');
+        expect(first.valueOrNull!.codec, AudioCodec.ogg);
+        expect(first.valueOrNull!.artist, 'Anupam Roy');
+        expect(first.valueOrNull!.durationMs, 245000);
+        expect(first.valueOrNull!.contentLength, 4342291);
+
+        // Report failure on androidVr + ogg -> rotates to androidSdkless + aac.
+        resolver.reportFailure(
+          'vid_rotate',
+          clientName: 'androidVr',
+          codec: AudioCodec.ogg,
+        );
+        final rotated = await resolver.resolvePlayableStream(
+          'vid_rotate',
+          quality: AudioQualityPreference.high,
+          forceRefresh: true,
+        );
+        expect(rotated.isSuccess, isTrue);
+        expect(rotated.valueOrNull!.clientName, 'androidSdkless');
+        expect(rotated.valueOrNull!.codec, AudioCodec.aac);
+      },
+    );
+
+    test(
+      'falls back to YouTubeSessionBridge embed stream when InnerTube clients fail',
+      () async {
+        when(
+          () => streamClient.fetchAudioStreams(
+            'vid_bridge',
+            client: any(named: 'client'),
+            requireWatchPage: any(named: 'requireWatchPage'),
+          ),
+        ).thenThrow(YoutubeExplodeException('HTTP 403'));
+
+        final resolver = YtStreamResolver(
+          client: streamClient,
+          logger: logger,
+          sessionBridge: _FakeSessionBridge(
+            YouTubeWebViewStream(
+              uri: Uri.parse(
+                'https://rr1---sn.googlevideo.com/videoplayback?clen=4342291&pot=abc',
+              ),
+              codec: AudioCodec.aac,
+              mimeType: 'audio/mp4',
+              poToken: 'abc',
+              userAgent: 'TestWebViewUA/1.0',
+              contentLength: 4342291,
+            ),
+          ),
+          delay: (_) async {},
+        );
+
+        final res = await resolver.resolvePlayableStream(
+          'vid_bridge',
+          quality: AudioQualityPreference.high,
+        );
+        expect(res.isSuccess, isTrue);
+        expect(res.valueOrNull!.clientName, 'webViewEmbed');
+        expect(res.valueOrNull!.contentLength, 4342291);
+        expect(res.valueOrNull!.headers?['User-Agent'], 'TestWebViewUA/1.0');
+      },
+    );
   });
+}
+
+final class _FakeSessionBridge implements YouTubeSessionBridge {
+  const _FakeSessionBridge(this._stream);
+
+  final YouTubeWebViewStream? _stream;
+
+  @override
+  Future<YouTubeSessionContext?> getSessionContext() async => null;
+
+  @override
+  Future<YouTubeWebViewStream?> resolveEmbedStream(String videoId) async =>
+      _stream;
 }

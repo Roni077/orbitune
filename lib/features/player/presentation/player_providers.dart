@@ -36,6 +36,8 @@ OrbituneAudioHandler createOrbituneAudioHandler({
   QueuePersistenceRepository? persistenceRepository,
   YouTubeStreamResolverDelegate? youTubeDelegate,
   void Function(String trackId)? onInvalidateStream,
+  void Function(String trackId, {String? clientName, AudioCodec? codec})?
+  onReportStreamFailure,
 }) {
   final connectivity = connectivityService ?? NetworkConnectivityService();
   final persistence =
@@ -57,6 +59,7 @@ OrbituneAudioHandler createOrbituneAudioHandler({
     connectivityService: connectivity,
     youTubeDelegate: youTubeDelegate,
     onInvalidateTrack: onInvalidateStream,
+    onReportFailure: onReportStreamFailure,
   );
   final engine = DualAudioPlaybackEngine(
     streamResolver: streamResolver,
@@ -135,6 +138,7 @@ final audioHandlerProvider = Provider<OrbituneAudioHandler>((Ref ref) {
     persistenceRepository: ref.watch(queuePersistenceRepositoryProvider),
     youTubeDelegate: ref.watch(youTubeStreamDelegateProvider),
     onInvalidateStream: ref.watch(youTubeStreamInvalidateProvider),
+    onReportStreamFailure: ref.watch(youTubeStreamReportFailureProvider),
   );
   ref.onDispose(() {
     unawaited(handler.disposeHandler());

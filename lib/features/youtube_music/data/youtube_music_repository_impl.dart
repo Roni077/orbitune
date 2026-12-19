@@ -470,9 +470,10 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
                 sourceType: TrackSourceType.youtubeMusic,
                 externalId: v.videoId,
                 title: v.name,
-                artist: v.artist.name.isEmpty
-                    ? 'Unknown Artist'
-                    : v.artist.name,
+                artist: () {
+                  final clean = _sanitizeArtistLabel(v.artist.name);
+                  return clean.isEmpty ? 'Unknown Artist' : clean;
+                }(),
                 artistId: v.artist.artistId,
                 durationMs: (v.duration ?? 0) * 1000,
                 artworkUrl: _bestThumbnail(v.thumbnails),
@@ -565,7 +566,12 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
   Future<Result<YtmPlayableStream>> resolvePlayableStream(
     String videoId, {
     required AudioQualityPreference quality,
-  }) => _streamResolver.resolvePlayableStream(videoId, quality: quality);
+    bool forceRefresh = false,
+  }) => _streamResolver.resolvePlayableStream(
+    videoId,
+    quality: quality,
+    forceRefresh: forceRefresh,
+  );
 
   @override
   Future<Result<void>> clearMetadataCache() async {
@@ -897,13 +903,56 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
   static final RegExp _durationLikePattern = RegExp(
     r'^\d{1,2}:\d{2}(:\d{2})?$',
   );
+  static final RegExp _viewsOrPlaysPattern = RegExp(
+    r'^[\d,.]+\s*[KMBkmb]?\s+(views?|plays?|subscribers?|monthly audience)$',
+    caseSensitive: false,
+  );
+  static const Set<String> _nonArtistTokens = <String>{
+    '•',
+    '&',
+    ',',
+    'song',
+    'video',
+    'episode',
+    'album',
+    'single',
+    'ep',
+    'playlist',
+    'artist',
+    'profile',
+    'podcast',
+  };
+
+  bool _isNonArtistToken(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return true;
+    if (_nonArtistTokens.contains(trimmed.toLowerCase())) return true;
+    if (_durationLikePattern.hasMatch(trimmed)) return true;
+    if (_viewsOrPlaysPattern.hasMatch(trimmed)) return true;
+    return false;
+  }
 
   String _sanitizeArtistLabel(String raw, {String? fallback}) {
     final trimmed = raw.trim();
-    if (trimmed.isEmpty || _durationLikePattern.hasMatch(trimmed)) {
-      return fallback?.trim() ?? '';
+    if (_isNonArtistToken(trimmed)) {
+      final fb = fallback?.trim() ?? '';
+      return _isNonArtistToken(fb) ? '' : fb;
     }
     return trimmed;
+  }
+
+  String _cleanTwoRowSubtitle(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final parts = trimmed
+        .split('•')
+        .map((String s) => s.trim())
+        .where((String s) => !_isNonArtistToken(s))
+        .toList(growable: false);
+    if (parts.isEmpty) {
+      return '';
+    }
+    return parts.first;
   }
 
   YtmDiscoveryItem _mapSongDetailed(SongDetailed s, {String? fallbackArt}) =>
@@ -1067,7 +1116,8 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
 
   YtmDiscoveryItem? _parseResponsiveItem(Map<String, Object?> item) {
     final flexColumns = _asList(item['flexColumns']);
-    final texts = <String>[];
+    final columnTexts = <List<String>>[];
+    final artistRuns = <String>[];
     String? artistId;
     String? albumId;
 
@@ -1077,29 +1127,55 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
         _asMap(colMap['musicResponsiveListItemFlexColumnRenderer'])['text'],
       );
       final runs = _asList(textMap['runs']);
+      final colTokens = <String>[];
       for (final run in runs) {
         final runMap = _asMap(run);
-        final text = runMap['text'] as String?;
-        if (text != null && text.trim().isNotEmpty && text != ' • ') {
-          texts.add(text.trim());
-        }
-        final browseId =
+        final rawText = runMap['text'] as String?;
+        final trimmedText = rawText?.trim() ?? '';
+        final browseEndpoint = _asMap(
+          _asMap(runMap['navigationEndpoint'])['browseEndpoint'],
+        );
+        final browseId = browseEndpoint['browseId'] as String?;
+        final pageType =
             _asMap(
-                  _asMap(runMap['navigationEndpoint'])['browseEndpoint'],
-                )['browseId']
+                  _asMap(
+                    browseEndpoint['browseEndpointContextSupportedConfigs'],
+                  )['browseEndpointContextMusicConfig'],
+                )['pageType']
                 as String?;
+
         if (browseId != null) {
-          if (browseId.startsWith('UC')) {
+          if (browseId.startsWith('UC') ||
+              pageType == 'MUSIC_PAGE_TYPE_ARTIST' ||
+              pageType == 'MUSIC_PAGE_TYPE_USER_CHANNEL') {
             artistId ??= browseId;
-          } else if (browseId.startsWith('MPREb')) {
+            if (trimmedText.isNotEmpty) {
+              artistRuns.add(trimmedText);
+            }
+          } else if (browseId.startsWith('MPREb') ||
+              pageType == 'MUSIC_PAGE_TYPE_ALBUM') {
             albumId ??= browseId;
           }
         }
+        if (trimmedText.isNotEmpty && trimmedText != '•') {
+          colTokens.add(trimmedText);
+        }
       }
+      columnTexts.add(colTokens);
     }
 
-    final title = texts.isNotEmpty ? texts.first : '';
-    final subtitle = texts.length > 1 ? texts[1] : '';
+    final title = (columnTexts.isNotEmpty && columnTexts.first.isNotEmpty)
+        ? columnTexts.first.join(' ')
+        : '';
+    var subtitle = artistRuns.join(' & ');
+    if (subtitle.isEmpty && columnTexts.length > 1) {
+      final fallbackTokens = columnTexts[1]
+          .where((String t) => !_isNonArtistToken(t))
+          .toList(growable: false);
+      if (fallbackTokens.isNotEmpty) {
+        subtitle = fallbackTokens.first;
+      }
+    }
     final artwork = _extractThumbnailsUrl(item);
 
     final navBrowse = _asMap(
@@ -1144,7 +1220,9 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
 
   YtmDiscoveryItem? _parseTwoRowRenderer(Map<String, Object?> item) {
     final title = _extractRunsText(_asMap(item['title']));
-    final subtitle = _extractRunsText(_asMap(item['subtitle']));
+    final subtitle = _cleanTwoRowSubtitle(
+      _extractRunsText(_asMap(item['subtitle'])),
+    );
     if (title.isEmpty) return null;
 
     final artwork = _extractThumbnailsUrl(item);

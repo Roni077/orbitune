@@ -6,6 +6,8 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : AudioServiceActivity() {
+    private var ytSessionChannel: YouTubeSessionChannel? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         EventChannel(
@@ -22,5 +24,18 @@ class MainActivity : AudioServiceActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             "com.orbitune.music/audio_effects",
         ).setMethodCallHandler(AudioEffectsChannel())
+
+        val sessionChannel = YouTubeSessionChannel(applicationContext)
+        ytSessionChannel = sessionChannel
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.orbitune.music/yt_session",
+        ).setMethodCallHandler(sessionChannel)
+    }
+
+    override fun onDestroy() {
+        ytSessionChannel?.dispose()
+        ytSessionChannel = null
+        super.onDestroy()
     }
 }

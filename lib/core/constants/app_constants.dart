@@ -88,6 +88,9 @@ abstract final class AppConstants {
   static const String audioEffectsChannelName =
       'com.orbitune.music/audio_effects';
 
+  /// Android MethodChannel name for WebView BotGuard / stream session recovery.
+  static const String ytSessionChannelName = 'com.orbitune.music/yt_session';
+
   /// Open-source zero-key LRCLIB lyrics REST endpoint.
   static const String lrclibBaseUrl = 'https://lrclib.net/api';
 

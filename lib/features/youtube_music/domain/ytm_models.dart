@@ -341,6 +341,10 @@ final class YtmPlayableStream {
     this.expiresAtEpochMs,
     this.headers,
     this.isHls = false,
+    this.contentLength,
+    this.mimeType,
+    this.artist,
+    this.durationMs,
   });
 
   /// Direct audio or HLS stream URI.
@@ -363,6 +367,18 @@ final class YtmPlayableStream {
 
   /// Whether the stream is an HLS manifest.
   final bool isHls;
+
+  /// Total byte length (`clen`) of the stream, when known.
+  final int? contentLength;
+
+  /// Upstream MIME type (e.g., `audio/mp4`, `audio/webm`), when known.
+  final String? mimeType;
+
+  /// Optional author/artist metadata extracted from InnerTube `videoDetails`.
+  final String? artist;
+
+  /// Optional track duration in milliseconds extracted from `videoDetails`.
+  final int? durationMs;
 
   /// Returns `true` if the stream URL has expired or is within [safetyMargin]
   /// of expiration.

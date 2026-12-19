@@ -92,6 +92,8 @@ final class DualAudioPlaybackEngine {
   String? _playCountQualifiedTrackId;
   final Set<int> _unresolvedGaplessIndices = <int>{};
   final List<AudioSource> _gaplessSources = <AudioSource>[];
+  final Map<String, ({String? clientName, AudioCodec codec})>
+  _lastResolvedMeta = <String, ({String? clientName, AudioCodec codec})>{};
 
   AudioQualityPreference _audioQuality = AudioQualityPreference.high;
   StreamingNetworkMode _networkMode = StreamingNetworkMode.all;
@@ -369,15 +371,11 @@ final class DualAudioPlaybackEngine {
         return targetResolved as FailureResult<ResolvedTrackSource>;
       }
 
-      if (targetTrack.codec == AudioCodec.unknown &&
-          targetSourceValue.codec != AudioCodec.unknown) {
-        targetTrack = targetTrack.copyWith(codec: targetSourceValue.codec);
-        final updatedQueue = List<Track>.of(state.queue);
-        if (targetIndex >= 0 && targetIndex < updatedQueue.length) {
-          updatedQueue[targetIndex] = targetTrack;
-          _emit(state.copyWith(queue: List<Track>.unmodifiable(updatedQueue)));
-        }
-      }
+      targetTrack = _applyResolvedMetadata(
+        targetTrack,
+        targetSourceValue,
+        queueIndex: targetIndex,
+      );
 
       final sources = <AudioSource>[];
       _unresolvedGaplessIndices.clear();
@@ -497,17 +495,11 @@ final class DualAudioPlaybackEngine {
         );
         return Result.failure(failure);
       case Success<ResolvedTrackSource>(:final value):
-        if (targetTrack.codec == AudioCodec.unknown &&
-            value.codec != AudioCodec.unknown) {
-          targetTrack = targetTrack.copyWith(codec: value.codec);
-          final updatedQueue = List<Track>.of(state.queue);
-          if (targetIndex >= 0 && targetIndex < updatedQueue.length) {
-            updatedQueue[targetIndex] = targetTrack;
-            _emit(
-              state.copyWith(queue: List<Track>.unmodifiable(updatedQueue)),
-            );
-          }
-        }
+        targetTrack = _applyResolvedMetadata(
+          targetTrack,
+          value,
+          queueIndex: targetIndex,
+        );
         try {
           final source = await _sourceBuilder.buildAudioSource(
             track: targetTrack,
@@ -588,18 +580,11 @@ final class DualAudioPlaybackEngine {
       case FailureResult<ResolvedTrackSource>(:final failure):
         return Result.failure(failure);
       case Success<ResolvedTrackSource>(:final value):
-        var updatedTrack = track;
-        if (updatedTrack.codec == AudioCodec.unknown &&
-            value.codec != AudioCodec.unknown) {
-          updatedTrack = updatedTrack.copyWith(codec: value.codec);
-          final updatedQueue = List<Track>.of(state.queue);
-          if (index < updatedQueue.length) {
-            updatedQueue[index] = updatedTrack;
-            _emit(
-              state.copyWith(queue: List<Track>.unmodifiable(updatedQueue)),
-            );
-          }
-        }
+        final updatedTrack = _applyResolvedMetadata(
+          track,
+          value,
+          queueIndex: index,
+        );
         final source = await _sourceBuilder.buildAudioSource(
           track: updatedTrack,
           resolved: value,
@@ -1273,15 +1258,21 @@ final class DualAudioPlaybackEngine {
         if (_maxCacheSizeMb > 0) {
           await _sourceBuilder.invalidateCache(track.id);
         }
+        _reportTrackFailure(track);
         final resolved = await _resolveWithTimeout(track, forceRefresh: true);
         if (resolved case Success<ResolvedTrackSource>(:final value)) {
           try {
+            final enrichedTrack = _applyResolvedMetadata(
+              track,
+              value,
+              queueIndex: state.currentIndex,
+            );
             final source = await _sourceBuilder.buildAudioSource(
-              track: track,
+              track: enrichedTrack,
               resolved: value,
               maxCacheSizeMb: _maxCacheSizeMb,
             );
-            final targetPos = track.isLiveStream
+            final targetPos = enrichedTrack.isLiveStream
                 ? Duration.zero
                 : resumePosition;
             Duration? duration;
@@ -1309,7 +1300,7 @@ final class DualAudioPlaybackEngine {
                 isReconnecting: false,
                 reconnectAttempt: 0,
                 status: PlayerStatus.ready,
-                duration: duration ?? track.duration,
+                duration: duration ?? enrichedTrack.duration,
                 activeFailure: null,
               ),
             );
@@ -1445,6 +1436,67 @@ final class DualAudioPlaybackEngine {
       durationPlayedMs: durationPlayedMs ?? 0,
       completed: completed,
     );
+  }
+
+  Track _applyResolvedMetadata(
+    Track track,
+    ResolvedTrackSource resolved, {
+    required int queueIndex,
+  }) {
+    _lastResolvedMeta[track.id] = (
+      clientName: resolved.clientName,
+      codec: resolved.codec,
+    );
+
+    var updated = track;
+    if (updated.codec == AudioCodec.unknown &&
+        resolved.codec != AudioCodec.unknown) {
+      updated = updated.copyWith(codec: resolved.codec);
+    }
+    final resolvedArtist = resolved.artist?.trim();
+    if ((updated.artist.trim().isEmpty || updated.artist == 'Unknown Artist') &&
+        resolvedArtist != null &&
+        resolvedArtist.isNotEmpty) {
+      updated = updated.copyWith(artist: resolvedArtist);
+    }
+    final resolvedDurationMs = resolved.durationMs;
+    if (updated.durationMs <= 0 &&
+        resolvedDurationMs != null &&
+        resolvedDurationMs > 0) {
+      updated = updated.copyWith(durationMs: resolvedDurationMs);
+    }
+
+    if (updated != track &&
+        queueIndex >= 0 &&
+        queueIndex < state.queue.length) {
+      final updatedQueue = List<Track>.of(state.queue);
+      updatedQueue[queueIndex] = updated;
+      _emit(
+        state.copyWith(
+          queue: List<Track>.unmodifiable(updatedQueue),
+          duration: queueIndex == state.currentIndex && updated.durationMs > 0
+              ? updated.duration
+              : state.duration,
+        ),
+      );
+    }
+    return updated;
+  }
+
+  void _reportTrackFailure(Track track) {
+    final lastMeta = _lastResolvedMeta[track.id];
+    _streamResolver.reportStreamFailure(
+      track.id,
+      clientName: lastMeta?.clientName,
+      codec: lastMeta?.codec,
+    );
+    if (track.externalId != null && track.externalId!.isNotEmpty) {
+      _streamResolver.reportStreamFailure(
+        track.externalId!,
+        clientName: lastMeta?.clientName,
+        codec: lastMeta?.codec,
+      );
+    }
   }
 
   void _emit(PlaybackStateSnapshot next) {

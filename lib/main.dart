@@ -17,6 +17,7 @@ import 'package:orbitune/features/player/presentation/player_providers.dart';
 import 'package:orbitune/features/settings/data/settings_repository.dart';
 import 'package:orbitune/features/youtube_music/data/hive_metadata_cache.dart';
 import 'package:orbitune/features/youtube_music/data/youtube_music_repository_impl.dart';
+import 'package:orbitune/features/youtube_music/data/yt_session_bridge.dart';
 import 'package:orbitune/features/youtube_music/data/yt_stream_resolver.dart';
 import 'package:orbitune/features/youtube_music/data/ytm_client_adapter.dart';
 import 'package:orbitune/features/youtube_music/presentation/youtube_music_providers.dart';
@@ -56,9 +57,11 @@ Future<void> main() async {
     }
 
     final metadataCache = HiveMetadataCache(logger: logger, box: ytmCacheBox);
+    const sessionBridge = MethodChannelYouTubeSessionBridge();
     final streamResolver = YtStreamResolver(
-      client: YoutubeExplodeStreamClient(),
+      client: YoutubeExplodeStreamClient(sessionBridge: sessionBridge),
       logger: logger,
+      sessionBridge: sessionBridge,
     );
     final ytmRepository = YouTubeMusicRepositoryImpl(
       client: DartYtMusicClientAdapter(),
@@ -67,7 +70,10 @@ Future<void> main() async {
       connectivityService: connectivityService,
       logger: logger,
     );
-    final ytDelegate = createYouTubeStreamDelegate(ytmRepository);
+    final ytDelegate = createYouTubeStreamDelegate(
+      ytmRepository,
+      onReportFailure: streamResolver.reportFailure,
+    );
 
     OrbituneAudioHandler audioHandler;
     try {
@@ -79,6 +85,7 @@ Future<void> main() async {
           cacheManager: streamingCacheManager,
           youTubeDelegate: ytDelegate,
           onInvalidateStream: streamResolver.invalidate,
+          onReportStreamFailure: streamResolver.reportFailure,
         ),
         config: const AudioServiceConfig(
           androidNotificationChannelId: AppConstants.audioNotificationChannelId,
@@ -99,6 +106,7 @@ Future<void> main() async {
         cacheManager: streamingCacheManager,
         youTubeDelegate: ytDelegate,
         onInvalidateStream: streamResolver.invalidate,
+        onReportStreamFailure: streamResolver.reportFailure,
       );
     }
 

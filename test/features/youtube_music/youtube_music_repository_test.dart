@@ -383,5 +383,76 @@ void main() {
         );
       },
     );
+
+    test(
+      'ignores Song/Video/duration tokens when extracting chart artist names',
+      () async {
+        final repo = createRepo();
+        when(() => ytmClient.getChartsRaw()).thenAnswer(
+          (_) async => <String, Object?>{
+            'contents': <Object?>[
+              <String, Object?>{
+                'musicResponsiveListItemRenderer': <String, Object?>{
+                  'navigationEndpoint': <String, Object?>{
+                    'watchEndpoint': <String, Object?>{
+                      'videoId': 'd8ko_IqL7q8',
+                    },
+                  },
+                  'flexColumns': <Object?>[
+                    <String, Object?>{
+                      'musicResponsiveListItemFlexColumnRenderer':
+                          <String, Object?>{
+                            'text': <String, Object?>{
+                              'runs': <Object?>[
+                                <String, Object?>{'text': 'Aaro Ekbar'},
+                              ],
+                            },
+                          },
+                    },
+                    <String, Object?>{
+                      'musicResponsiveListItemFlexColumnRenderer':
+                          <String, Object?>{
+                            'text': <String, Object?>{
+                              'runs': <Object?>[
+                                <String, Object?>{'text': 'Song'},
+                                <String, Object?>{'text': ' • '},
+                                <String, Object?>{
+                                  'text': 'Rupam Islam',
+                                  'navigationEndpoint': <String, Object?>{
+                                    'browseEndpoint': <String, Object?>{
+                                      'browseId': 'UCxWh0Wsxr6lx1IO_T11TYEA',
+                                    },
+                                  },
+                                },
+                                <String, Object?>{'text': ' & '},
+                                <String, Object?>{
+                                  'text': 'Fossils',
+                                  'navigationEndpoint': <String, Object?>{
+                                    'browseEndpoint': <String, Object?>{
+                                      'browseId': 'UCUr3yWM0o3UVTb3M3euegdA',
+                                    },
+                                  },
+                                },
+                                <String, Object?>{'text': ' • '},
+                                <String, Object?>{'text': '6:45'},
+                              ],
+                            },
+                          },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        );
+
+        final charts = await repo.getCharts(forceRefresh: true);
+        expect(charts.isSuccess, isTrue);
+        final song = charts.valueOrNull!.data.trendingSongs.single;
+        expect(song.title, 'Aaro Ekbar');
+        expect(song.subtitle, 'Rupam Islam & Fossils');
+        expect(song.toTrack().artist, 'Rupam Islam & Fossils');
+      },
+    );
   });
 }

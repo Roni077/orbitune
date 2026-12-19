@@ -10,6 +10,7 @@ import 'package:orbitune/core/logging/app_logger.dart';
 import 'package:orbitune/features/player/data/streaming_format_detector.dart';
 import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
+import 'package:orbitune/features/youtube_music/data/yt_session_bridge.dart';
 import 'package:orbitune/features/youtube_music/domain/ytm_models.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
@@ -49,6 +50,10 @@ final class YtAudioCandidate {
     required this.bitrateKbps,
     this.isHls = false,
     this.headers,
+    this.contentLength,
+    this.mimeType,
+    this.artist,
+    this.durationMs,
   });
 
   /// Direct playable stream URI.
@@ -65,6 +70,18 @@ final class YtAudioCandidate {
 
   /// Optional HTTP headers.
   final Map<String, String>? headers;
+
+  /// Total byte length (`clen`), when known.
+  final int? contentLength;
+
+  /// Upstream MIME type (e.g., `audio/mp4`, `audio/webm`), when known.
+  final String? mimeType;
+
+  /// Optional author/artist label from InnerTube `videoDetails`.
+  final String? artist;
+
+  /// Optional duration in milliseconds from InnerTube `videoDetails`.
+  final int? durationMs;
 }
 
 /// Mockable stream extraction client decoupling `youtube_explode_dart` from
@@ -84,14 +101,15 @@ abstract interface class YtStreamManifestClient {
   void close();
 }
 
-/// Production implementation backed by `youtube_explode_dart`'s [YoutubeExplode]
-/// with bounded socket/read timeouts, unrestricted client payload flags, and
-/// direct InnerTube `/player` fallback extraction.
+/// Production implementation backed by direct InnerTube `/player` extraction
+/// with bounded `Range` reachability verification, `visitorData` fetching,
+/// unrestricted client payload flags, and `youtube_explode_dart` fallback.
 final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
   /// Creates a [YoutubeExplodeStreamClient].
   YoutubeExplodeStreamClient({
     YoutubeExplode? explode,
     OrbituneYoutubeHttpClient? httpClient,
+    this._sessionBridge,
   }) {
     final resolvedHttpClient =
         httpClient ?? (explode == null ? OrbituneYoutubeHttpClient() : null);
@@ -101,6 +119,8 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
 
   late final YoutubeExplode _explode;
   late final OrbituneYoutubeHttpClient? _directHttpClient;
+  final YouTubeSessionBridge? _sessionBridge;
+  String? _cachedVisitorData;
 
   @override
   Future<List<YtAudioCandidate>> fetchAudioStreams(
@@ -111,6 +131,17 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     final clientHeaders = _headersForClient(client);
     Object? manifestError;
     StackTrace? manifestStack;
+
+    if (_directHttpClient != null) {
+      final directCandidates = await _fetchDirectInnerTubeStreams(
+        videoId,
+        client: client,
+        clientHeaders: clientHeaders,
+      );
+      if (directCandidates.isNotEmpty) {
+        return directCandidates;
+      }
+    }
 
     try {
       final manifest = await _explode.videos.streamsClient
@@ -133,17 +164,6 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       manifestStack = stack;
     }
 
-    if (_directHttpClient != null) {
-      final fallbackCandidates = await _fetchDirectInnerTubeStreams(
-        videoId,
-        client: client,
-        clientHeaders: clientHeaders,
-      );
-      if (fallbackCandidates.isNotEmpty) {
-        return fallbackCandidates;
-      }
-    }
-
     if (manifestError != null && manifestStack != null) {
       Error.throwWithStackTrace(manifestError, manifestStack);
     }
@@ -162,6 +182,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         audioCodec: info.audioCodec,
         uri: info.url,
       );
+      final totalBytes = info.size.totalBytes;
       candidates.add(
         YtAudioCandidate(
           uri: info.url,
@@ -169,6 +190,8 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
           bitrateKbps: bitrateKbps,
           isHls: false,
           headers: clientHeaders,
+          contentLength: totalBytes > 0 ? totalBytes : null,
+          mimeType: _mimeTypeForCodec(codec, info.container.name),
         ),
       );
     }
@@ -196,6 +219,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
           audioCodec: muxed.audioCodec,
           uri: muxed.url,
         );
+        final totalBytes = muxed.size.totalBytes;
         candidates.add(
           YtAudioCandidate(
             uri: muxed.url,
@@ -203,6 +227,8 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
             bitrateKbps: bitrateKbps,
             isHls: false,
             headers: clientHeaders,
+            contentLength: totalBytes > 0 ? totalBytes : null,
+            mimeType: _mimeTypeForCodec(codec, muxed.container.name),
           ),
         );
       }
@@ -211,8 +237,54 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     return candidates;
   }
 
-  /// Direct InnerTube `/player` fallback extracting un-ciphered stream URLs
-  /// when `youtube_explode_dart` rejects playability metadata or `HEAD` probes.
+  Future<String?> _ensureVisitorData(
+    OrbituneYoutubeHttpClient httpClient,
+  ) async {
+    if (_cachedVisitorData != null && _cachedVisitorData!.isNotEmpty) {
+      return _cachedVisitorData;
+    }
+
+    final bridge = _sessionBridge;
+    if (bridge != null) {
+      final session = await bridge.getSessionContext();
+      final fromBridge = session?.visitorData?.trim();
+      if (fromBridge != null && fromBridge.isNotEmpty) {
+        _cachedVisitorData = fromBridge;
+        return fromBridge;
+      }
+    }
+
+    try {
+      var raw = await httpClient
+          .getString(
+            'https://www.youtube.com/sw.js_data',
+            headers: const <String, String>{
+              'User-Agent':
+                  'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36',
+              'Content-Type': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 5));
+      if (raw.startsWith(")]}'")) {
+        raw = raw.substring(4);
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is List && decoded.isNotEmpty) {
+        final value = decoded[0]?[2]?[0]?[0]?[13]?.toString().trim();
+        if (value != null && value.isNotEmpty) {
+          _cachedVisitorData = value;
+          return value;
+        }
+      }
+    } catch (_) {
+      // Ignore visitorData fetch failures and continue without it.
+    }
+    return null;
+  }
+
+  /// Direct InnerTube `/player` extraction parsing un-ciphered audio streams
+  /// and verifying playability via bounded `Range: bytes=0-1023` probes
+  /// (avoiding `HEAD`, which `googlevideo.com` rejects with HTTP `403`).
   Future<List<YtAudioCandidate>> _fetchDirectInnerTubeStreams(
     String videoId, {
     required YoutubeApiClient client,
@@ -224,7 +296,11 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     }
 
     try {
-      final unrestricted = YtStreamResolver.unrestrictedClient(client);
+      final visitorData = await _ensureVisitorData(httpClient);
+      final unrestricted = YtStreamResolver.unrestrictedClient(
+        client,
+        visitorData: visitorData,
+      );
       final body = <String, dynamic>{
         ...unrestricted.payload,
         'videoId': videoId,
@@ -247,6 +323,8 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
           'User-Agent': userAgent.trim(),
         'X-Youtube-Client-Name': ?clientName,
         'X-Youtube-Client-Version': ?clientVersion,
+        if (visitorData != null && visitorData.isNotEmpty)
+          'X-Goog-Visitor-Id': visitorData,
         'Origin': 'https://www.youtube.com',
         'Content-Type': 'application/json',
         for (final entry in unrestricted.headers.entries)
@@ -261,6 +339,23 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       if (decoded is! Map) {
         return const <YtAudioCandidate>[];
       }
+
+      String? videoArtist;
+      int? videoDurationMs;
+      final videoDetails = decoded['videoDetails'];
+      if (videoDetails is Map) {
+        final author = videoDetails['author']?.toString().trim();
+        if (author != null && author.isNotEmpty) {
+          videoArtist = author;
+        }
+        final lengthSec = int.tryParse(
+          videoDetails['lengthSeconds']?.toString() ?? '',
+        );
+        if (lengthSec != null && lengthSec > 0) {
+          videoDurationMs = lengthSec * 1000;
+        }
+      }
+
       final streamingData = decoded['streamingData'];
       if (streamingData is! Map) {
         return const <YtAudioCandidate>[];
@@ -281,6 +376,10 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
             continue;
           }
           final bitrateBps = (item['bitrate'] as num?)?.toInt() ?? 128000;
+          final contentLength =
+              int.tryParse(item['contentLength']?.toString() ?? '') ??
+              int.tryParse(uri.queryParameters['clen'] ?? '');
+          final cleanMime = mimeType.split(';').first.trim().toLowerCase();
           final codec = StreamingFormatDetector.detectFromUri(
             uri,
             mimeType: mimeType,
@@ -292,61 +391,120 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
               bitrateKbps: (bitrateBps / 1000).round(),
               isHls: false,
               headers: clientHeaders,
+              contentLength: contentLength,
+              mimeType: cleanMime.isNotEmpty ? cleanMime : null,
+              artist: videoArtist,
+              durationMs: videoDurationMs,
             ),
           );
         }
       }
 
-      if (candidates.isEmpty) {
-        final hlsUrl = streamingData['hlsManifestUrl']?.toString();
-        if (hlsUrl != null && hlsUrl.isNotEmpty) {
-          final uri = Uri.tryParse(hlsUrl);
-          if (uri != null &&
-              StreamingFormatDetector.isSupportedRemoteScheme(uri.scheme)) {
-            candidates.add(
-              YtAudioCandidate(
-                uri: uri,
-                codec: AudioCodec.hls,
-                bitrateKbps: 128,
-                isHls: true,
-                headers: clientHeaders,
-              ),
-            );
-          }
+      if (candidates.isNotEmpty) {
+        final verified = await _filterRangeReachable(
+          httpClient,
+          candidates,
+          clientHeaders,
+        );
+        if (verified.isNotEmpty) {
+          return verified;
+        }
+        return const <YtAudioCandidate>[];
+      }
+
+      final hlsUrl = streamingData['hlsManifestUrl']?.toString();
+      if (hlsUrl != null && hlsUrl.isNotEmpty) {
+        final uri = Uri.tryParse(hlsUrl);
+        if (uri != null &&
+            StreamingFormatDetector.isSupportedRemoteScheme(uri.scheme)) {
+          return <YtAudioCandidate>[
+            YtAudioCandidate(
+              uri: uri,
+              codec: AudioCodec.hls,
+              bitrateKbps: 128,
+              isHls: true,
+              headers: clientHeaders,
+              mimeType: 'application/vnd.apple.mpegurl',
+              artist: videoArtist,
+              durationMs: videoDurationMs,
+            ),
+          ];
         }
       }
 
-      if (candidates.isEmpty) {
-        final formats = streamingData['formats'];
-        if (formats is List) {
-          for (final item in formats) {
-            if (item is! Map) continue;
-            final rawUrl = item['url']?.toString();
-            if (rawUrl == null || rawUrl.isEmpty) continue;
-            final uri = Uri.tryParse(rawUrl);
-            if (uri == null ||
-                !StreamingFormatDetector.isSupportedRemoteScheme(uri.scheme)) {
-              continue;
-            }
-            final mimeType = item['mimeType']?.toString() ?? '';
-            final bitrateBps = (item['bitrate'] as num?)?.toInt() ?? 128000;
-            candidates.add(
-              YtAudioCandidate(
-                uri: uri,
-                codec: StreamingFormatDetector.detectFromUri(
-                  uri,
-                  mimeType: mimeType,
-                ),
-                bitrateKbps: (bitrateBps / 1000).round(),
-                isHls: false,
-                headers: clientHeaders,
-              ),
-            );
+      final formats = streamingData['formats'];
+      if (formats is List) {
+        for (final item in formats) {
+          if (item is! Map) continue;
+          final rawUrl = item['url']?.toString();
+          if (rawUrl == null || rawUrl.isEmpty) continue;
+          final uri = Uri.tryParse(rawUrl);
+          if (uri == null ||
+              !StreamingFormatDetector.isSupportedRemoteScheme(uri.scheme)) {
+            continue;
           }
+          final mimeType = item['mimeType']?.toString() ?? '';
+          final bitrateBps = (item['bitrate'] as num?)?.toInt() ?? 128000;
+          final contentLength =
+              int.tryParse(item['contentLength']?.toString() ?? '') ??
+              int.tryParse(uri.queryParameters['clen'] ?? '');
+          final cleanMime = mimeType.split(';').first.trim().toLowerCase();
+          candidates.add(
+            YtAudioCandidate(
+              uri: uri,
+              codec: StreamingFormatDetector.detectFromUri(
+                uri,
+                mimeType: mimeType,
+              ),
+              bitrateKbps: (bitrateBps / 1000).round(),
+              isHls: false,
+              headers: clientHeaders,
+              contentLength: contentLength,
+              mimeType: cleanMime.isNotEmpty ? cleanMime : null,
+              artist: videoArtist,
+              durationMs: videoDurationMs,
+            ),
+          );
         }
       }
 
-      return candidates;
+      if (candidates.isNotEmpty) {
+        return _filterRangeReachable(httpClient, candidates, clientHeaders);
+      }
+
+      return const <YtAudioCandidate>[];
+    } catch (_) {
+      return const <YtAudioCandidate>[];
+    }
+  }
+
+  /// Verifies reachability of the candidate set using a bounded `Range` probe
+  /// (`bytes=0-1023`), which `googlevideo.com` accepts (`206`) unlike `HEAD`.
+  Future<List<YtAudioCandidate>> _filterRangeReachable(
+    OrbituneYoutubeHttpClient httpClient,
+    List<YtAudioCandidate> candidates,
+    Map<String, String> headers,
+  ) async {
+    final sorted = List<YtAudioCandidate>.of(candidates)
+      ..sort(
+        (YtAudioCandidate a, YtAudioCandidate b) =>
+            b.bitrateKbps.compareTo(a.bitrateKbps),
+      );
+    final probeTarget = sorted.first;
+    try {
+      final request = http.Request('GET', probeTarget.uri)
+        ..headers.addAll(headers)
+        ..headers[HttpHeaders.rangeHeader] = 'bytes=0-1023'
+        ..headers[HttpHeaders.acceptEncodingHeader] = 'identity';
+      final response = await httpClient
+          .send(request)
+          .timeout(const Duration(seconds: 5));
+      await response.stream.drain<void>();
+      if (response.statusCode == HttpStatus.ok ||
+          response.statusCode == HttpStatus.partialContent) {
+        return candidates;
+      }
+      return const <YtAudioCandidate>[];
     } catch (_) {
       return const <YtAudioCandidate>[];
     }
@@ -395,6 +553,21 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     _explode.close();
   }
 
+  String _mimeTypeForCodec(AudioCodec codec, String containerName) {
+    final lower = containerName.trim().toLowerCase();
+    if (lower == 'webm') return 'audio/webm';
+    if (lower == 'mp4' || lower == 'm4a') return 'audio/mp4';
+    return switch (codec) {
+      AudioCodec.aac => 'audio/mp4',
+      AudioCodec.ogg => 'audio/webm',
+      AudioCodec.mp3 => 'audio/mpeg',
+      AudioCodec.flac => 'audio/flac',
+      AudioCodec.wav => 'audio/wav',
+      AudioCodec.hls || AudioCodec.m3u8 => 'application/vnd.apple.mpegurl',
+      AudioCodec.unknown => 'audio/mp4',
+    };
+  }
+
   AudioCodec _detectAudioCodec({
     required String containerName,
     required String audioCodec,
@@ -428,13 +601,15 @@ typedef YtClientProfile = ({String name, YoutubeApiClient client});
 
 /// Lazily resolves playable audio streams at play/queue time using
 /// unrestricted multi-client fallbacks (`androidVr -> tv -> androidSdkless ->
-/// ios -> mweb -> androidMusic -> mediaConnect`), exponential backoff retry,
-/// request deduplication, URL expiry caching, and exhaustive error mapping.
+/// ios -> mweb -> mediaConnect` + Android WebView fallback), failed-client/codec
+/// rotation across retries, exponential backoff, request deduplication, URL
+/// expiry caching, and exhaustive error mapping.
 final class YtStreamResolver {
   /// Creates a [YtStreamResolver].
   YtStreamResolver({
     required this._client,
     required this._logger,
+    this._sessionBridge,
     DateTime Function()? clock,
     Future<void> Function(Duration)? delay,
     List<YtClientProfile>? clientProfiles,
@@ -443,10 +618,7 @@ final class YtStreamResolver {
        _profiles =
            clientProfiles ??
            <YtClientProfile>[
-             (
-               name: 'androidVr',
-               client: unrestrictedClient(YoutubeApiClient.androidVr),
-             ),
+             (name: 'androidVr', client: unrestrictedClient(_androidVrClient)),
              (name: 'tv', client: unrestrictedClient(YoutubeApiClient.tv)),
              (
                name: 'androidSdkless',
@@ -455,24 +627,52 @@ final class YtStreamResolver {
              (name: 'ios', client: unrestrictedClient(YoutubeApiClient.ios)),
              (name: 'mweb', client: unrestrictedClient(YoutubeApiClient.mweb)),
              (
-               name: 'androidMusic',
-               client: unrestrictedClient(YoutubeApiClient.androidMusic),
-             ),
-             (
                name: 'mediaConnect',
                client: unrestrictedClient(YoutubeApiClient.mediaConnect),
              ),
            ];
 
-  /// Clones [base] with `contentCheckOk: true`, `racyCheckOk: true`, and
-  /// `context.user.lockedSafetyMode: false` so age/content gates are bypassed
-  /// wherever supported by the upstream client.
-  static YoutubeApiClient unrestrictedClient(YoutubeApiClient base) {
+  /// Updated `ANDROID_VR` 1.66.20 profile with matching Oculus Quest 3 UA.
+  static const YoutubeApiClient
+  _androidVrClient = YoutubeApiClient(<String, dynamic>{
+    'context': <String, dynamic>{
+      'client': <String, dynamic>{
+        'clientName': 'ANDROID_VR',
+        'clientVersion': '1.66.20',
+        'deviceMake': 'Oculus',
+        'deviceModel': 'Quest 3',
+        'osVersion': '12L',
+        'osName': 'Android',
+        'androidSdkVersion': 32,
+        'userAgent':
+            'com.google.android.apps.youtube.vr.oculus/1.66.20 '
+            '(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+        'hl': 'en',
+        'timeZone': 'UTC',
+        'utcOffsetMinutes': 0,
+      },
+    },
+  }, 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false');
+
+  /// Clones [base] with `contentCheckOk: true`, `racyCheckOk: true`,
+  /// `context.user.lockedSafetyMode: false`, and optional [visitorData] /
+  /// [poToken] session attestation parameters.
+  static YoutubeApiClient unrestrictedClient(
+    YoutubeApiClient base, {
+    String? visitorData,
+    String? poToken,
+  }) {
     final payload = Map<String, dynamic>.from(base.payload);
     final rawContext = payload['context'];
     final context = rawContext is Map
         ? Map<String, dynamic>.from(rawContext)
         : <String, dynamic>{};
+    final rawClient = context['client'];
+    if (visitorData != null && visitorData.isNotEmpty && rawClient is Map) {
+      final client = Map<String, dynamic>.from(rawClient);
+      client['visitorData'] ??= visitorData;
+      context['client'] = client;
+    }
     final rawUser = context['user'];
     final user = rawUser is Map
         ? Map<String, dynamic>.from(rawUser)
@@ -480,6 +680,11 @@ final class YtStreamResolver {
     user['lockedSafetyMode'] = false;
     context['user'] = user;
     payload['context'] = context;
+    if (poToken != null && poToken.isNotEmpty) {
+      payload['serviceIntegrityDimensions'] = <String, dynamic>{
+        'poToken': poToken,
+      };
+    }
     payload['contentCheckOk'] = true;
     payload['racyCheckOk'] = true;
     return YoutubeApiClient(payload, base.apiUrl, headers: base.headers);
@@ -487,6 +692,7 @@ final class YtStreamResolver {
 
   final YtStreamManifestClient _client;
   final AppLogger _logger;
+  final YouTubeSessionBridge? _sessionBridge;
   final DateTime Function() _clock;
   final Future<void> Function(Duration) _delay;
   final List<YtClientProfile> _profiles;
@@ -495,10 +701,32 @@ final class YtStreamResolver {
       <String, YtmPlayableStream>{};
   final Map<String, Future<Result<YtmPlayableStream>>> _inFlight =
       <String, Future<Result<YtmPlayableStream>>>{};
+  final Map<String, Set<String>> _failedClientsByVideo =
+      <String, Set<String>>{};
+  final Map<String, Set<AudioCodec>> _failedCodecsByVideo =
+      <String, Set<AudioCodec>>{};
 
   static const List<Duration> _retryBackoff = <Duration>[
     Duration(milliseconds: 350),
   ];
+
+  /// Records that [clientName] / [codec] failed during ExoPlayer playback for
+  /// [videoId] and invalidates cached URLs so the next attempt rotates away.
+  void reportFailure(String videoId, {String? clientName, AudioCodec? codec}) {
+    final trimmedId = videoId.trim();
+    if (trimmedId.isEmpty) return;
+    if (clientName != null && clientName.isNotEmpty) {
+      _failedClientsByVideo
+          .putIfAbsent(trimmedId, () => <String>{})
+          .add(clientName);
+    }
+    if (codec != null && codec != AudioCodec.unknown) {
+      _failedCodecsByVideo
+          .putIfAbsent(trimmedId, () => <AudioCodec>{})
+          .add(codec);
+    }
+    invalidate(trimmedId);
+  }
 
   /// Resolves a playable audio stream for [videoId] honoring [quality].
   ///
@@ -539,6 +767,7 @@ final class YtStreamResolver {
       trimmedId,
       cacheKey: cacheKey,
       quality: quality,
+      preferBridge: forceRefresh,
     );
     _inFlight[cacheKey] = future;
     try {
@@ -563,16 +792,40 @@ final class YtStreamResolver {
     String trimmedId, {
     required String cacheKey,
     required AudioQualityPreference quality,
+    required bool preferBridge,
   }) async {
     AppFailure? lastFailure;
+    final failedClients = _failedClientsByVideo[trimmedId] ?? const <String>{};
+    final failedCodecs =
+        _failedCodecsByVideo[trimmedId] ?? const <AudioCodec>{};
 
-    for (final profile in _profiles) {
+    // On mid-stream 403 / reconnect after InnerTube failures, try WebView
+    // BotGuard session capture first if available.
+    if (preferBridge &&
+        failedClients.isNotEmpty &&
+        !failedClients.contains('webViewEmbed')) {
+      final bridgeStream = await _tryResolveViaBridge(trimmedId);
+      if (bridgeStream != null) {
+        _streamCache[cacheKey] = bridgeStream;
+        return Result.success(bridgeStream);
+      }
+    }
+
+    final orderedProfiles = <YtClientProfile>[
+      for (final profile in _profiles)
+        if (!failedClients.contains(profile.name)) profile,
+      for (final profile in _profiles)
+        if (failedClients.contains(profile.name)) profile,
+    ];
+
+    for (final profile in orderedProfiles) {
       final requireWatchPage = profile.name == 'tv' || profile.name == 'safari';
       final attemptResult = await _resolveWithRetries(
         trimmedId,
         profile: profile,
         requireWatchPage: requireWatchPage,
         quality: quality,
+        avoidCodecs: failedCodecs,
       );
 
       switch (attemptResult) {
@@ -588,6 +841,12 @@ final class YtStreamResolver {
       }
     }
 
+    final fallbackBridge = await _tryResolveViaBridge(trimmedId);
+    if (fallbackBridge != null) {
+      _streamCache[cacheKey] = fallbackBridge;
+      return Result.success(fallbackBridge);
+    }
+
     return Result.failure(
       lastFailure ??
           const StreamUnavailableFailure(
@@ -595,6 +854,34 @@ final class YtStreamResolver {
             reason: StreamFailureReason.noAudioStream,
           ),
     );
+  }
+
+  Future<YtmPlayableStream?> _tryResolveViaBridge(String videoId) async {
+    final bridge = _sessionBridge;
+    if (bridge == null) return null;
+    try {
+      final resolved = await bridge.resolveEmbedStream(videoId);
+      if (resolved == null) return null;
+      final expiresAtMs = _parseExpiresAtEpochMs(resolved.uri);
+      return YtmPlayableStream(
+        uri: resolved.uri,
+        codec: resolved.codec,
+        bitrateKbps: 128,
+        clientName: 'webViewEmbed',
+        expiresAtEpochMs: expiresAtMs,
+        headers: <String, String>{
+          if (resolved.userAgent != null && resolved.userAgent!.isNotEmpty)
+            'User-Agent': resolved.userAgent!,
+          'Origin': 'https://www.youtube.com',
+          'Referer': 'https://www.youtube.com/',
+        },
+        isHls: false,
+        contentLength: resolved.contentLength,
+        mimeType: resolved.mimeType,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Fetches video description metadata without triggering stream resolution.
@@ -606,14 +893,16 @@ final class YtStreamResolver {
     }
   }
 
-  /// Clears all cached short-lived stream URLs.
+  /// Clears all cached short-lived stream URLs and failure tracking.
   void clearCache() {
     _streamCache.clear();
+    _failedClientsByVideo.clear();
+    _failedCodecsByVideo.clear();
   }
 
   /// Disposes the underlying stream manifest client.
   void dispose() {
-    _streamCache.clear();
+    clearCache();
     _client.close();
   }
 
@@ -622,6 +911,7 @@ final class YtStreamResolver {
     required YtClientProfile profile,
     required bool requireWatchPage,
     required AudioQualityPreference quality,
+    required Set<AudioCodec> avoidCodecs,
   }) async {
     final maxAttempts = _retryBackoff.length + 1;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
@@ -640,7 +930,11 @@ final class YtStreamResolver {
           );
         }
 
-        final selected = _selectCandidate(candidates, quality: quality);
+        final selected = _selectCandidate(
+          candidates,
+          quality: quality,
+          avoidCodecs: avoidCodecs,
+        );
         final expiresAtMs = _parseExpiresAtEpochMs(selected.uri);
         return Result.success(
           YtmPlayableStream(
@@ -651,6 +945,10 @@ final class YtStreamResolver {
             expiresAtEpochMs: expiresAtMs,
             headers: selected.headers,
             isHls: selected.isHls,
+            contentLength: selected.contentLength,
+            mimeType: selected.mimeType,
+            artist: selected.artist,
+            durationMs: selected.durationMs,
           ),
         );
       } catch (error) {
@@ -678,8 +976,13 @@ final class YtStreamResolver {
   YtAudioCandidate _selectCandidate(
     List<YtAudioCandidate> candidates, {
     required AudioQualityPreference quality,
+    Set<AudioCodec> avoidCodecs = const <AudioCodec>{},
   }) {
-    final sorted = List<YtAudioCandidate>.of(candidates)
+    final preferred = candidates
+        .where((YtAudioCandidate c) => !avoidCodecs.contains(c.codec))
+        .toList(growable: false);
+    final pool = preferred.isNotEmpty ? preferred : candidates;
+    final sorted = List<YtAudioCandidate>.of(pool)
       ..sort((YtAudioCandidate a, YtAudioCandidate b) {
         return a.bitrateKbps.compareTo(b.bitrateKbps);
       });
