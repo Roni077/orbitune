@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:orbitune/core/constants/app_constants.dart';
+import 'package:orbitune/core/logging/app_logger.dart';
 import 'package:orbitune/features/player/data/streaming_format_detector.dart';
 import 'package:orbitune/features/player/domain/track.dart';
 
@@ -64,9 +65,11 @@ final class MethodChannelYouTubeSessionBridge implements YouTubeSessionBridge {
   /// Creates a [MethodChannelYouTubeSessionBridge].
   const MethodChannelYouTubeSessionBridge({
     this._channel = const MethodChannel(AppConstants.ytSessionChannelName),
+    this._logger,
   });
 
   final MethodChannel _channel;
+  final AppLogger? _logger;
 
   @override
   Future<YouTubeSessionContext?> getSessionContext() async {
@@ -90,10 +93,27 @@ final class MethodChannelYouTubeSessionBridge implements YouTubeSessionBridge {
             : null,
       );
     } on MissingPluginException {
+      _logger?.debug(
+        'YtSessionBridge',
+        'getSessionContext skipped: native channel unavailable.',
+      );
       return null;
-    } on PlatformException {
+    } on PlatformException catch (error, stack) {
+      _logger?.warning(
+        'YtSessionBridge',
+        'getSessionContext PlatformException code=${error.code} '
+            'message=${error.message}',
+        error: error,
+        stackTrace: stack,
+      );
       return null;
-    } catch (_) {
+    } catch (error, stack) {
+      _logger?.warning(
+        'YtSessionBridge',
+        'getSessionContext failed: $error',
+        error: error,
+        stackTrace: stack,
+      );
       return null;
     }
   }
@@ -124,7 +144,7 @@ final class MethodChannelYouTubeSessionBridge implements YouTubeSessionBridge {
       final userAgent = (raw['userAgent'] as String?)?.trim();
       final contentLength = (raw['contentLength'] as num?)?.toInt();
 
-      return YouTubeWebViewStream(
+      final stream = YouTubeWebViewStream(
         uri: uri,
         codec: codec,
         mimeType: (mimeType != null && mimeType.isNotEmpty) ? mimeType : null,
@@ -136,11 +156,39 @@ final class MethodChannelYouTubeSessionBridge implements YouTubeSessionBridge {
             ? contentLength
             : null,
       );
+      _logger?.debug(
+        'YtSessionBridge',
+        'resolveEmbedStream succeeded videoId=$trimmed '
+            'codec=${stream.codec.name} '
+            'mime=${stream.mimeType ?? "<none>"} '
+            'hasPot=${stream.poToken != null} '
+            'clen=${stream.contentLength ?? 0} '
+            'hasUserAgent=${stream.userAgent != null} '
+            'url=${AppLogger.sanitizeUrlForLog(stream.uri)}',
+      );
+      return stream;
     } on MissingPluginException {
+      _logger?.debug(
+        'YtSessionBridge',
+        'resolveEmbedStream skipped for $trimmed: native channel unavailable.',
+      );
       return null;
-    } on PlatformException {
+    } on PlatformException catch (error, stack) {
+      _logger?.warning(
+        'YtSessionBridge',
+        'resolveEmbedStream PlatformException for $trimmed '
+            'code=${error.code} message=${error.message}',
+        error: error,
+        stackTrace: stack,
+      );
       return null;
-    } catch (_) {
+    } catch (error, stack) {
+      _logger?.warning(
+        'YtSessionBridge',
+        'resolveEmbedStream failed for $trimmed: $error',
+        error: error,
+        stackTrace: stack,
+      );
       return null;
     }
   }

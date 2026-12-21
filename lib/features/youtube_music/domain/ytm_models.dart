@@ -136,20 +136,23 @@ sealed class YtmDiscoveryItem with _$YtmDiscoveryItem {
   ///
   /// Strictly enforces `TrackSourceType.youtubeMusic`, `isDownloadable: false`,
   /// and leaves `streamUri` null so streams are resolved lazily at play time.
-  Track toTrack() => Track(
-    id: id,
-    sourceType: TrackSourceType.youtubeMusic,
-    externalId: id,
-    title: title,
-    artist: subtitle.isEmpty ? 'Unknown Artist' : subtitle,
-    album: albumName,
-    albumId: albumId,
-    artistId: artistId,
-    durationMs: durationMs,
-    artworkUrl: artworkUrl,
-    isDownloadable: false,
-    streamUri: null,
-  );
+  Track toTrack() {
+    final normalizedArtist = Track.normalizeArtistName(subtitle);
+    return Track(
+      id: id,
+      sourceType: TrackSourceType.youtubeMusic,
+      externalId: id,
+      title: title,
+      artist: normalizedArtist.isEmpty ? 'Unknown Artist' : normalizedArtist,
+      album: albumName,
+      albumId: albumId,
+      artistId: artistId,
+      durationMs: durationMs,
+      artworkUrl: artworkUrl,
+      isDownloadable: false,
+      streamUri: null,
+    );
+  }
 }
 
 /// Normalized Home shelf returned by YouTube Music discovery.

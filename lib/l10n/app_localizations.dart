@@ -2653,6 +2653,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Load more'**
   String get commonLoadMore;
+
+  /// No description provided for @settingsExportDebugLogs.
+  ///
+  /// In en, this message translates to:
+  /// **'Save debug logs to Downloads'**
+  String get settingsExportDebugLogs;
+
+  /// No description provided for @settingsExportDebugLogsSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Export redacted playback and streaming diagnostics'**
+  String get settingsExportDebugLogsSubtitle;
+
+  /// No description provided for @settingsShareDebugLogsAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Share'**
+  String get settingsShareDebugLogsAction;
+
+  /// No description provided for @feedbackDebugLogsSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Debug logs saved to {path}.'**
+  String feedbackDebugLogsSaved(String path);
+
+  /// No description provided for @feedbackDebugLogsSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save debug logs.'**
+  String get feedbackDebugLogsSaveFailed;
 }
 
 class _AppLocalizationsDelegate

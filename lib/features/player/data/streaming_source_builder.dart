@@ -1,4 +1,5 @@
 import 'package:just_audio/just_audio.dart';
+import 'package:orbitune/core/logging/app_logger.dart';
 import 'package:orbitune/features/player/data/bounded_range_audio_source.dart';
 import 'package:orbitune/features/player/data/streaming_cache_manager.dart';
 import 'package:orbitune/features/player/domain/track.dart';
@@ -9,9 +10,10 @@ import 'package:orbitune/features/settings/domain/app_settings.dart';
 /// from Orbitune streaming preferences and [ResolvedTrackSource]s.
 final class StreamingSourceBuilder {
   /// Creates a [StreamingSourceBuilder].
-  const StreamingSourceBuilder({required this._cacheManager});
+  const StreamingSourceBuilder({required this._cacheManager, this._logger});
 
   final StreamingCacheManager _cacheManager;
+  final AppLogger? _logger;
 
   /// Maps [BufferProfile] to an ExoPlayer / AVPlayer [AudioLoadConfiguration].
   static AudioLoadConfiguration buildLoadConfiguration(BufferProfile profile) {
@@ -58,15 +60,33 @@ final class StreamingSourceBuilder {
 
   /// Creates an [AudioSource] for [track] and its [resolved] URI, enabling
   /// bounded progressive caching when supported and configured.
+  ///
+  /// Set [forceBoundedRanges] to override [ResolvedTrackSource.requiresBoundedRanges]
+  /// when a direct `AudioSource.uri` stream failed with HTTP `403`, `416`, or
+  /// a range error.
   Future<AudioSource> buildAudioSource({
     required Track track,
     required ResolvedTrackSource resolved,
     required int maxCacheSizeMb,
+    bool forceBoundedRanges = false,
   }) async {
     final mediaItem = track.toMediaItem();
+    final isHttp =
+        resolved.uri.scheme == 'http' || resolved.uri.scheme == 'https';
+    final useBoundedRanges =
+        !resolved.isLiveStream &&
+        isHttp &&
+        (resolved.requiresBoundedRanges || forceBoundedRanges);
 
-    if (resolved.requiresBoundedRanges &&
-        (resolved.uri.scheme == 'http' || resolved.uri.scheme == 'https')) {
+    if (useBoundedRanges) {
+      _logger?.info(
+        'StreamingSource',
+        'Selected transport=boundedRange trackId=${track.id} '
+            'forced=$forceBoundedRanges '
+            'client=${resolved.clientName ?? "<none>"} '
+            'mime=${resolved.mimeType ?? "<none>"} '
+            'url=${AppLogger.sanitizeUrlForLog(resolved.uri)}',
+      );
       return BoundedRangeAudioSource(
         uri: resolved.uri,
         headers: resolved.headers,
@@ -74,18 +94,24 @@ final class StreamingSourceBuilder {
         mimeType: resolved.mimeType,
         clientName: resolved.clientName,
         onRefreshStream: resolved.onRefreshStream,
+        logger: _logger,
         tag: mediaItem,
       );
     }
 
-    if (resolved.isCacheable &&
-        maxCacheSizeMb > 0 &&
-        (resolved.uri.scheme == 'http' || resolved.uri.scheme == 'https')) {
+    if (resolved.isCacheable && maxCacheSizeMb > 0 && isHttp) {
       try {
         await _cacheManager.enforceLimit(maxCacheSizeMb);
         final cacheFile = await _cacheManager.cacheFileFor(
           track.id,
           resolved.uri,
+        );
+        _logger?.info(
+          'StreamingSource',
+          'Selected transport=lockCache trackId=${track.id} '
+              'client=${resolved.clientName ?? "<none>"} '
+              'mime=${resolved.mimeType ?? "<none>"} '
+              'url=${AppLogger.sanitizeUrlForLog(resolved.uri)}',
         );
         // ignore: experimental_member_use
         return LockCachingAudioSource(
@@ -94,11 +120,24 @@ final class StreamingSourceBuilder {
           cacheFile: cacheFile,
           tag: mediaItem,
         );
-      } catch (_) {
-        // Fall back to direct streaming if cache file resolution fails.
+      } catch (error, stack) {
+        _logger?.warning(
+          'StreamingSource',
+          'Cache file setup failed for ${track.id}; falling back to direct URI.',
+          error: error,
+          stackTrace: stack,
+        );
       }
     }
 
+    _logger?.info(
+      'StreamingSource',
+      'Selected transport=directUri trackId=${track.id} '
+          'isLive=${resolved.isLiveStream} '
+          'client=${resolved.clientName ?? "<none>"} '
+          'mime=${resolved.mimeType ?? "<none>"} '
+          'url=${AppLogger.sanitizeUrlForLog(resolved.uri)}',
+    );
     return AudioSource.uri(
       resolved.uri,
       headers: resolved.headers,

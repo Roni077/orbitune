@@ -358,7 +358,15 @@ final class DatabaseHelper {
         source_type = excluded.source_type,
         external_id = COALESCE(excluded.external_id, tracks.external_id),
         title = excluded.title,
-        artist = excluded.artist,
+        artist = CASE
+          WHEN TRIM(excluded.artist) != ''
+            AND LOWER(TRIM(excluded.artist)) != 'unknown artist'
+            THEN excluded.artist
+          WHEN TRIM(tracks.artist) != ''
+            AND LOWER(TRIM(tracks.artist)) != 'unknown artist'
+            THEN tracks.artist
+          ELSE excluded.artist
+        END,
         album = COALESCE(excluded.album, tracks.album),
         album_id = COALESCE(excluded.album_id, tracks.album_id),
         artist_id = COALESCE(excluded.artist_id, tracks.artist_id),
@@ -369,7 +377,10 @@ final class DatabaseHelper {
         artwork_url = COALESCE(excluded.artwork_url, tracks.artwork_url),
         local_path = COALESCE(excluded.local_path, tracks.local_path),
         file_size_bytes = COALESCE(excluded.file_size_bytes, tracks.file_size_bytes),
-        codec = excluded.codec,
+        codec = CASE
+          WHEN excluded.codec != 'unknown' THEN excluded.codec
+          ELSE tracks.codec
+        END,
         bitrate_kbps = COALESCE(excluded.bitrate_kbps, tracks.bitrate_kbps),
         replay_gain_db = COALESCE(excluded.replay_gain_db, tracks.replay_gain_db),
         is_downloadable = excluded.is_downloadable,

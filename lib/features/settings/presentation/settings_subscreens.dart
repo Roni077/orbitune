@@ -1,12 +1,14 @@
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:orbitune/core/di/core_providers.dart';
 import 'package:orbitune/core/error/app_failure.dart';
+import 'package:orbitune/core/logging/debug_log_exporter.dart';
 import 'package:orbitune/core/routing/app_routes.dart';
 import 'package:orbitune/core/theme/orbitune_design_tokens.dart';
 import 'package:orbitune/core/utils/path_utils.dart';
@@ -24,6 +26,9 @@ typedef BackupExporterCallback = Future<void> Function(String jsonText);
 
 /// Optional callback reading serialized JSON backup text from user storage.
 typedef BackupImporterCallback = Future<String?> Function();
+
+/// Optional callback sharing exported redacted debug log text.
+typedef DebugLogShareCallback = Future<void> Function(String logText);
 
 /// Shared tonal card grouping container for Settings and its subscreens.
 class SettingsGroupCard extends StatelessWidget {
@@ -772,11 +777,12 @@ class SettingsLibraryScreen extends ConsumerWidget {
 }
 
 /// Nested Settings: Storage, Cache & Backup.
-class SettingsStorageScreen extends ConsumerWidget {
+class SettingsStorageScreen extends ConsumerStatefulWidget {
   /// Creates a [SettingsStorageScreen].
   const SettingsStorageScreen({
     this.onExportBackup,
     this.onImportBackup,
+    this.onShareDebugLogs,
     super.key,
   });
 
@@ -786,8 +792,19 @@ class SettingsStorageScreen extends ConsumerWidget {
   /// Optional backup import hook for tests.
   final BackupImporterCallback? onImportBackup;
 
+  /// Optional debug log share hook for tests.
+  final DebugLogShareCallback? onShareDebugLogs;
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<SettingsStorageScreen> createState() =>
+      _SettingsStorageScreenState();
+}
+
+class _SettingsStorageScreenState extends ConsumerState<SettingsStorageScreen> {
+  bool _isExportingDebugLogs = false;
+
+  @override
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final notifier = ref.read(settingsProvider.notifier);
     final scheme = Theme.of(context).colorScheme;
@@ -834,6 +851,24 @@ class SettingsStorageScreen extends ConsumerWidget {
             ),
             const Divider(height: 1),
             ListTile(
+              key: const ValueKey<String>('setting_export_debug_logs'),
+              enabled: !_isExportingDebugLogs,
+              leading: const Icon(Icons.bug_report_outlined),
+              title: Text(l10n.settingsExportDebugLogs),
+              subtitle: Text(l10n.settingsExportDebugLogsSubtitle),
+              trailing: _isExportingDebugLogs
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : null,
+              onTap: _isExportingDebugLogs
+                  ? null
+                  : () => _exportDebugLogs(context, l10n),
+            ),
+            const Divider(height: 1),
+            ListTile(
               key: const ValueKey<String>('setting_reset_settings'),
               leading: Icon(Icons.restart_alt_rounded, color: scheme.error),
               title: Text(
@@ -866,6 +901,82 @@ class SettingsStorageScreen extends ConsumerWidget {
     );
   }
 
+  Future<void> _exportDebugLogs(
+    BuildContext context,
+    AppLocalizations l10n,
+  ) async {
+    if (_isExportingDebugLogs) return;
+    HapticFeedback.lightImpact();
+    setState(() => _isExportingDebugLogs = true);
+
+    final logger = ref.read(appLoggerProvider);
+    final packageInfo = ref.read(packageInfoProvider).asData?.value;
+    final header = <String>[
+      if (packageInfo != null)
+        'AppVersion: ${packageInfo.version}+${packageInfo.buildNumber}',
+      'Platform: ${defaultTargetPlatform.name}',
+    ].join('\n');
+
+    try {
+      final result = await ref
+          .read(debugLogExporterProvider)
+          .exportToDownloads(logger, header: header);
+      if (!context.mounted) return;
+      switch (result) {
+        case Success<DebugLogExportResult>(:final value):
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(l10n.feedbackDebugLogsSaved(value.displayPath)),
+                action: SnackBarAction(
+                  key: const ValueKey<String>('debug_logs_share_action'),
+                  label: l10n.settingsShareDebugLogsAction,
+                  onPressed: () =>
+                      _shareDebugLogs(logger.exportText(header: header)),
+                ),
+              ),
+            );
+        case FailureResult<DebugLogExportResult>(:final failure):
+          final translated = ref
+              .read(errorHandlerProvider)
+              .userMessage(failure);
+          final message = translated.trim().isNotEmpty
+              ? translated
+              : l10n.feedbackDebugLogsSaveFailed;
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(SnackBar(content: Text(message)));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isExportingDebugLogs = false);
+      }
+    }
+  }
+
+  Future<void> _shareDebugLogs(String logText) async {
+    try {
+      final shareHook = widget.onShareDebugLogs;
+      if (shareHook != null) {
+        await shareHook(logText);
+      } else {
+        await SharePlus.instance.share(
+          ShareParams(text: logText, subject: 'Orbitune Debug Log'),
+        );
+      }
+    } catch (error, stackTrace) {
+      ref
+          .read(appLoggerProvider)
+          .warning(
+            'SettingsStorage',
+            'Failed to share debug logs: $error',
+            error: error,
+            stackTrace: stackTrace,
+          );
+    }
+  }
+
   Future<void> _exportBackup(
     BuildContext context,
     WidgetRef ref,
@@ -875,7 +986,7 @@ class SettingsStorageScreen extends ConsumerWidget {
     if (!context.mounted) return;
     switch (result) {
       case Success<String>(:final value):
-        final exporter = onExportBackup;
+        final exporter = widget.onExportBackup;
         if (exporter != null) {
           await exporter(value);
         } else {
@@ -907,7 +1018,7 @@ class SettingsStorageScreen extends ConsumerWidget {
     AppLocalizations l10n,
   ) async {
     String? jsonText;
-    final importer = onImportBackup;
+    final importer = widget.onImportBackup;
     if (importer != null) {
       jsonText = await importer();
     } else {

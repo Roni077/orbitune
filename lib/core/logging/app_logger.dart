@@ -1,7 +1,13 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:developer' as developer;
 
+import 'package:flutter/foundation.dart';
+import 'package:logging/logging.dart' as logging;
 import 'package:orbitune/core/constants/app_constants.dart';
+
+/// Signature for forwarding formatted [AppLogger] lines to a console sink.
+typedef DebugLogPrinter = void Function(String line);
 
 /// Severity levels for structured [AppLogger] entries.
 enum LogLevel {
@@ -56,15 +62,95 @@ final class LogEntry {
 /// Centralized structured logger with a bounded ring buffer.
 final class AppLogger {
   /// Creates an [AppLogger] storing up to [maxEntries] recent entries.
-  AppLogger({this.maxEntries = AppConstants.maxLogEntries});
+  ///
+  /// When [debugPrinter] is omitted, non-release builds mirror formatted lines
+  /// through [debugPrint] so they appear directly in `adb logcat -s flutter`.
+  AppLogger({this.maxEntries = AppConstants.maxLogEntries, this._debugPrinter});
+
+  static const Set<String> _redactedQueryKeys = <String>{
+    'sig',
+    'signature',
+    's',
+    'lsig',
+    'pot',
+    'n',
+    'ip',
+  };
+
+  static final RegExp _urlPattern = RegExp(r'https?://[^\s<>"]+');
+  static final RegExp _trailingPunctuationPattern = RegExp(r'[.,;)\]]+$');
 
   /// Maximum number of log entries kept in memory.
   final int maxEntries;
 
+  final DebugLogPrinter? _debugPrinter;
   final ListQueue<LogEntry> _entries = ListQueue<LogEntry>();
 
   /// Snapshot of recent log entries ordered oldest to newest.
   List<LogEntry> get entries => List<LogEntry>.unmodifiable(_entries);
+
+  /// Returns [uri] with sensitive signed query parameters removed.
+  ///
+  /// Keeps diagnostic parameters such as `itag`, `mime`, `clen`, `expire`,
+  /// `c`, `ump`, and `sabr` intact while dropping `sig`, `signature`, `s`,
+  /// `lsig`, `pot`, `n`, and `ip` (case-insensitive).
+  static String sanitizeUrlForLog(Uri uri) {
+    if (uri.queryParametersAll.isEmpty) {
+      return uri.toString();
+    }
+    final filtered = <String, List<String>>{};
+    for (final entry in uri.queryParametersAll.entries) {
+      if (_redactedQueryKeys.contains(entry.key.toLowerCase())) {
+        continue;
+      }
+      filtered[entry.key] = entry.value;
+    }
+
+    if (filtered.isEmpty) {
+      return uri
+          .replace(queryParameters: const <String, String>{})
+          .toString()
+          .replaceFirst(RegExp(r'\?$'), '');
+    }
+
+    final queryBuffer = StringBuffer();
+    var first = true;
+    for (final entry in filtered.entries) {
+      final encodedKey = Uri.encodeQueryComponent(entry.key);
+      for (final value in entry.value) {
+        if (!first) {
+          queryBuffer.write('&');
+        }
+        first = false;
+        queryBuffer
+          ..write(encodedKey)
+          ..write('=')
+          ..write(Uri.encodeQueryComponent(value));
+      }
+    }
+    return uri.replace(query: queryBuffer.toString()).toString();
+  }
+
+  /// Redacts sensitive query parameters on every HTTP(S) URL inside [message].
+  static String sanitizeMessageUrls(String message) {
+    if (!message.contains('http://') && !message.contains('https://')) {
+      return message;
+    }
+    return message.replaceAllMapped(_urlPattern, (Match match) {
+      final raw = match.group(0);
+      if (raw == null) return '';
+      final suffixMatch = _trailingPunctuationPattern.firstMatch(raw);
+      final suffix = suffixMatch?.group(0) ?? '';
+      final candidate = suffix.isEmpty
+          ? raw
+          : raw.substring(0, raw.length - suffix.length);
+      final uri = Uri.tryParse(candidate);
+      if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+        return raw;
+      }
+      return '${sanitizeUrlForLog(uri)}$suffix';
+    });
+  }
 
   /// Records a debug-level message.
   void debug(String tag, String message) {
@@ -102,6 +188,34 @@ final class AppLogger {
     _record(LogLevel.error, tag, message, error: error, stackTrace: stackTrace);
   }
 
+  /// Formats all buffered entries as a redacted plain-text diagnostic report.
+  String exportText({String? header}) {
+    final now = DateTime.now().toUtc().toIso8601String();
+    final buffer = StringBuffer()
+      ..writeln('Orbitune Debug Log')
+      ..writeln('Exported: $now')
+      ..writeln('Entries: ${_entries.length}/$maxEntries');
+    if (header != null && header.trim().isNotEmpty) {
+      buffer.writeln(header.trim());
+    }
+    buffer.writeln('---');
+    for (final entry in _entries) {
+      final safeMessage = sanitizeMessageUrls(entry.message);
+      buffer.write(
+        '[${entry.timestamp.toIso8601String()}]'
+        '[${entry.level.name.toUpperCase()}][${entry.tag}] $safeMessage',
+      );
+      if (entry.error != null) {
+        buffer.write(' | error=${sanitizeMessageUrls(entry.error.toString())}');
+      }
+      buffer.writeln();
+      if (entry.stackTrace != null) {
+        buffer.writeln(entry.stackTrace);
+      }
+    }
+    return buffer.toString();
+  }
+
   /// Clears all buffered in-memory log entries.
   void clear() {
     _entries.clear();
@@ -130,8 +244,13 @@ final class AppLogger {
       _entries.addLast(entry);
     }
 
+    final safeMessage = sanitizeMessageUrls(message);
+    final safeErrorText = error == null
+        ? null
+        : sanitizeMessageUrls(error.toString());
+
     developer.log(
-      message,
+      safeMessage,
       name: 'Orbitune.$tag',
       time: entry.timestamp,
       level: switch (level) {
@@ -143,5 +262,53 @@ final class AppLogger {
       error: error,
       stackTrace: stackTrace,
     );
+
+    final consoleLine = StringBuffer()
+      ..write('[Orbitune][${level.name.toUpperCase()}][$tag] $safeMessage');
+    if (safeErrorText != null) {
+      consoleLine.write(' | error=$safeErrorText');
+    }
+
+    final customPrinter = _debugPrinter;
+    if (customPrinter != null) {
+      customPrinter(consoleLine.toString());
+    } else if (!kReleaseMode) {
+      debugPrint(consoleLine.toString(), wrapWidth: 1024);
+    }
   }
+}
+
+/// Forwards `package:logging` root records into [appLogger] with URL redaction.
+///
+/// Defaults [level] to `Level.FINE` in debug/profile builds and `Level.WARNING`
+/// in release builds. Returns the subscription so tests can cancel cleanly.
+StreamSubscription<logging.LogRecord> attachPackageLogging(
+  AppLogger appLogger, {
+  logging.Level? level,
+}) {
+  logging.Logger.root.level =
+      level ?? (kReleaseMode ? logging.Level.WARNING : logging.Level.FINE);
+  return logging.Logger.root.onRecord.listen((logging.LogRecord record) {
+    final tag = record.loggerName.isEmpty ? 'DartLogging' : record.loggerName;
+    final message = AppLogger.sanitizeMessageUrls(record.message);
+    if (record.level >= logging.Level.SEVERE) {
+      appLogger.error(
+        tag,
+        message,
+        error: record.error,
+        stackTrace: record.stackTrace,
+      );
+    } else if (record.level >= logging.Level.WARNING) {
+      appLogger.warning(
+        tag,
+        message,
+        error: record.error,
+        stackTrace: record.stackTrace,
+      );
+    } else if (record.level >= logging.Level.INFO) {
+      appLogger.info(tag, message);
+    } else {
+      appLogger.debug(tag, message);
+    }
+  });
 }

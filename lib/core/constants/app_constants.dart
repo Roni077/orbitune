@@ -38,7 +38,16 @@ abstract final class AppConstants {
   static const String settingsPrefsKey = 'orbitune.settings.v1';
 
   /// Maximum number of structured log entries retained in memory.
-  static const int maxLogEntries = 200;
+  static const int maxLogEntries = 1000;
+
+  /// Android MethodChannel name exporting debug logs to `Download/Orbitune/`.
+  static const String debugLogChannelName = 'com.orbitune.music/debug_log';
+
+  /// Subdirectory under Android Downloads where exported debug logs are saved.
+  static const String debugLogDownloadsSubdir = 'Orbitune';
+
+  /// Filename for the rolling local snapshot of recent debug logs.
+  static const String debugLogLatestFileName = 'orbitune_debug_latest.log';
 
   /// Default crossfade duration in seconds (`0` enables gapless mode).
   static const int defaultCrossfadeSeconds = 0;

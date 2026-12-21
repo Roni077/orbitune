@@ -2,7 +2,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio/just_audio.dart';
 import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
 import 'package:orbitune/core/network/network_connectivity_service.dart';
@@ -14,6 +16,9 @@ import 'package:orbitune/features/player/data/streaming_source_builder.dart';
 import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/player/domain/track_stream_resolver.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
+import 'package:orbitune/features/youtube_music/domain/youtube_music_repository.dart';
+import 'package:orbitune/features/youtube_music/domain/ytm_models.dart';
+import 'package:orbitune/features/youtube_music/presentation/youtube_music_providers.dart';
 
 void main() {
   group('Track Domain Model & YouTube Invariants', () {
@@ -455,5 +460,712 @@ void main() {
         expect(clientFactoryCalls, 1);
       },
     );
+
+    test(
+      'logs redacted chunk Range, HTTP status, Content-Range, and refresh outcomes',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(96, (int i) => i % 251),
+        );
+        final logger = AppLogger();
+        var rejectFirst = true;
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/initial' && rejectFirst) {
+            req.response.statusCode = HttpStatus.forbidden;
+            await req.response.close();
+            return;
+          }
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)!;
+          final spec = rangeHeader.replaceFirst('bytes=', '').split('-');
+          final start = int.parse(spec[0]);
+          final end = int.parse(spec[1]).clamp(0, payload.length - 1);
+          final slice = payload.sublist(start, end + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'audio/mp4');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          req.response.contentLength = slice.length;
+          req.response.add(slice);
+          await req.response.close();
+        });
+
+        final baseUrl = 'http://${server.address.host}:${server.port}';
+        final source = BoundedRangeAudioSource(
+          uri: Uri.parse(
+            '$baseUrl/initial?itag=140&sig=SECRET_SIG&pot=SECRET_POT&ip=1.2.3.4',
+          ),
+          contentLength: payload.length,
+          mimeType: 'audio/mp4',
+          clientName: 'visionOs',
+          chunkSizeBytes: 64,
+          logger: logger,
+          onRefreshStream: ({String? failedClientName}) async {
+            rejectFirst = false;
+            return ResolvedTrackSource(
+              uri: Uri.parse('$baseUrl/refreshed?itag=140&n=SECRET_N'),
+              codec: AudioCodec.aac,
+              requiresBoundedRanges: true,
+              contentLength: payload.length,
+              mimeType: 'audio/mp4',
+              clientName: 'webViewEmbed',
+            );
+          },
+        );
+
+        // ignore: experimental_member_use
+        final response = await source.request();
+        final received = <int>[];
+        await for (final chunk in response.stream) {
+          received.addAll(chunk);
+        }
+
+        expect(received, equals(payload));
+        final exported = logger.exportText();
+        expect(exported, contains('Chunk HTTP 403'));
+        expect(exported, contains('onRefreshStream succeeded'));
+        expect(exported, contains('Chunk HTTP 206'));
+        expect(exported, contains('contentRange=bytes 0-63/96'));
+        expect(exported, contains('itag=140'));
+        expect(exported, isNot(contains('SECRET_SIG')));
+        expect(exported, isNot(contains('SECRET_POT')));
+        expect(exported, isNot(contains('SECRET_N')));
+        expect(exported, isNot(contains('1.2.3.4')));
+      },
+    );
+
+    test(
+      'selects direct AudioSource.uri by default and overrides with forceBoundedRanges',
+      () async {
+        final logger = AppLogger();
+        final builder = StreamingSourceBuilder(
+          cacheManager: StreamingCacheManager(logger: logger),
+          logger: logger,
+        );
+        const track = Track(
+          id: 'yt_direct_1',
+          sourceType: TrackSourceType.youtubeMusic,
+          title: 'Direct First',
+          artist: 'Test Artist',
+        );
+        final resolved = ResolvedTrackSource(
+          uri: Uri.parse('https://example.com/audio.webm?itag=251'),
+          codec: AudioCodec.ogg,
+          requiresBoundedRanges: false,
+          isCacheable: false,
+          mimeType: 'audio/webm',
+          clientName: 'visionOs',
+        );
+
+        final direct = await builder.buildAudioSource(
+          track: track,
+          resolved: resolved,
+          maxCacheSizeMb: 256,
+        );
+        expect(direct, isA<UriAudioSource>());
+        expect(direct, isNot(isA<BoundedRangeAudioSource>()));
+
+        final forced = await builder.buildAudioSource(
+          track: track,
+          resolved: resolved,
+          maxCacheSizeMb: 256,
+          forceBoundedRanges: true,
+        );
+        expect(forced, isA<BoundedRangeAudioSource>());
+
+        final logs = logger.exportText();
+        expect(logs, contains('Selected transport=directUri'));
+        expect(logs, contains('Selected transport=boundedRange'));
+      },
+    );
+
+    test(
+      'createYouTubeStreamDelegate uses direct URI initially and preserves codec on refresh without blacklisting',
+      () async {
+        final reported = <({String id, String? client, AudioCodec? codec})>[];
+        final calls =
+            <
+              ({
+                bool forceRefresh,
+                String? preferredMime,
+                AudioCodec? preferredCodec,
+                bool preserveCodec,
+              })
+            >[];
+        final repo = _RecordingYtmRepo((
+          String videoId, {
+          required AudioQualityPreference quality,
+          bool forceRefresh = false,
+          String? preferredMimeType,
+          AudioCodec? preferredCodec,
+          bool preserveCodec = false,
+        }) async {
+          calls.add((
+            forceRefresh: forceRefresh,
+            preferredMime: preferredMimeType,
+            preferredCodec: preferredCodec,
+            preserveCodec: preserveCodec,
+          ));
+          return Result.success(
+            YtmPlayableStream(
+              uri: Uri.parse(
+                forceRefresh
+                    ? 'https://example.com/refreshed.webm'
+                    : 'https://example.com/initial.webm',
+              ),
+              codec: AudioCodec.ogg,
+              bitrateKbps: 160,
+              clientName: forceRefresh ? 'android' : 'visionOs',
+              mimeType: 'audio/webm',
+              contentLength: 1024,
+            ),
+          );
+        });
+
+        final delegate = createYouTubeStreamDelegate(
+          repo,
+          onReportFailure:
+              (String id, {String? clientName, AudioCodec? codec}) {
+                reported.add((id: id, client: clientName, codec: codec));
+              },
+        );
+        final res = await delegate(
+          const Track(
+            id: 'vid_1',
+            sourceType: TrackSourceType.youtubeMusic,
+            externalId: 'vid_1',
+            title: 'Song',
+            artist: 'Artist',
+          ),
+          AudioQualityPreference.high,
+        );
+        expect(res.isSuccess, isTrue);
+        final initial = (res as Success<ResolvedTrackSource>).value;
+        expect(initial.requiresBoundedRanges, isFalse);
+        expect(initial.isCacheable, isFalse);
+
+        final refreshed = await initial.onRefreshStream!(
+          failedClientName: 'visionOs',
+        );
+        expect(refreshed, isNotNull);
+        expect(refreshed!.requiresBoundedRanges, isTrue);
+        expect(reported, hasLength(1));
+        expect(reported.first.client, 'visionOs');
+        expect(reported.first.codec, isNull);
+        expect(calls, hasLength(2));
+        expect(calls.last.forceRefresh, isTrue);
+        expect(calls.last.preserveCodec, isTrue);
+        expect(calls.last.preferredMime, 'audio/webm');
+        expect(calls.last.preferredCodec, AudioCodec.ogg);
+      },
+    );
+
+    test(
+      'refuses incompatible mid-stream refresh (MIME or length mismatch) without splicing bytes',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(128, (int i) => i % 251),
+        );
+        final logger = AppLogger();
+        var hitMismatchedPath = false;
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/mismatched') {
+            hitMismatchedPath = true;
+            req.response.statusCode = HttpStatus.partialContent;
+            await req.response.close();
+            return;
+          }
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)!;
+          final spec = rangeHeader.replaceFirst('bytes=', '').split('-');
+          final start = int.parse(spec[0]);
+          if (start >= 64) {
+            req.response.statusCode = HttpStatus.forbidden;
+            await req.response.close();
+            return;
+          }
+          final end = int.parse(spec[1]).clamp(0, payload.length - 1);
+          final slice = payload.sublist(start, end + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'audio/webm');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          req.response.contentLength = slice.length;
+          req.response.add(slice);
+          await req.response.close();
+        });
+
+        final baseUrl = 'http://${server.address.host}:${server.port}';
+        final source = BoundedRangeAudioSource(
+          uri: Uri.parse('$baseUrl/initial'),
+          contentLength: payload.length,
+          mimeType: 'audio/webm',
+          clientName: 'visionOs',
+          chunkSizeBytes: 64,
+          logger: logger,
+          onRefreshStream: ({String? failedClientName}) async {
+            return ResolvedTrackSource(
+              uri: Uri.parse('$baseUrl/mismatched'),
+              codec: AudioCodec.aac,
+              requiresBoundedRanges: true,
+              contentLength: payload.length,
+              mimeType: 'audio/mp4',
+              clientName: 'android',
+            );
+          },
+        );
+
+        // ignore: experimental_member_use
+        final response = await source.request();
+        await expectLater(
+          response.stream.drain<void>(),
+          throwsA(isA<HttpException>()),
+        );
+        expect(hitMismatchedPath, isFalse);
+        expect(
+          logger.exportText(),
+          contains('Refusing incompatible mid-stream refresh'),
+        );
+      },
+    );
+
+    test(
+      'retries short HTTP 206 read and completes exact payload without premature EOF',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(128, (int i) => (i * 7) % 256),
+        );
+        final logger = AppLogger();
+        var truncatedSecondChunkOnce = true;
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((HttpRequest req) async {
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)!;
+          final spec = rangeHeader.replaceFirst('bytes=', '').split('-');
+          final start = int.parse(spec[0]);
+          final end = int.parse(spec[1]).clamp(0, payload.length - 1);
+          final fullSlice = payload.sublist(start, end + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'audio/webm');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          if (start == 64 && truncatedSecondChunkOnce) {
+            truncatedSecondChunkOnce = false;
+            final shortSlice = fullSlice.sublist(0, 20);
+            req.response.contentLength = shortSlice.length;
+            req.response.add(shortSlice);
+            await req.response.close();
+            return;
+          }
+          req.response.contentLength = fullSlice.length;
+          req.response.add(fullSlice);
+          await req.response.close();
+        });
+
+        final source = BoundedRangeAudioSource(
+          uri: Uri.parse('http://${server.address.host}:${server.port}/audio'),
+          contentLength: payload.length,
+          mimeType: 'audio/webm',
+          chunkSizeBytes: 64,
+          logger: logger,
+        );
+
+        // ignore: experimental_member_use
+        final response = await source.request();
+        final received = <int>[];
+        await for (final chunk in response.stream) {
+          received.addAll(chunk);
+        }
+
+        expect(received, equals(payload));
+        expect(logger.exportText(), contains('retrying 1/2'));
+      },
+    );
+
+    test(
+      'throws HttpException after exhausting short HTTP 206 read retries',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(128, (int i) => i % 251),
+        );
+        var shortAttempts = 0;
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((HttpRequest req) async {
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)!;
+          final spec = rangeHeader.replaceFirst('bytes=', '').split('-');
+          final start = int.parse(spec[0]);
+          final end = int.parse(spec[1]).clamp(0, payload.length - 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'audio/webm');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          if (start >= 64) {
+            shortAttempts++;
+            final shortSlice = payload.sublist(start, start + 10);
+            req.response.contentLength = shortSlice.length;
+            req.response.add(shortSlice);
+            await req.response.close();
+            return;
+          }
+          final slice = payload.sublist(start, end + 1);
+          req.response.contentLength = slice.length;
+          req.response.add(slice);
+          await req.response.close();
+        });
+
+        final source = BoundedRangeAudioSource(
+          uri: Uri.parse('http://${server.address.host}:${server.port}/audio'),
+          contentLength: payload.length,
+          mimeType: 'audio/webm',
+          chunkSizeBytes: 64,
+        );
+
+        // ignore: experimental_member_use
+        final response = await source.request();
+        await expectLater(
+          response.stream.drain<void>(),
+          throwsA(isA<HttpException>()),
+        );
+        expect(shortAttempts, 3); // 1 initial + 2 retries
+      },
+    );
   });
+
+  group('BoundedRangeAudioSource — Full-Stream (> 5 MB)', () {
+    Uint8List buildPayload(int length) => Uint8List.fromList(
+      List<int>.generate(length, (int i) => (i * 31 + (i >> 8) * 17) & 0xFF),
+    );
+
+    const chunkBytes = BoundedRangeAudioSource.defaultChunkSizeBytes;
+    const totalBytes = 11 * chunkBytes; // 5.5 MiB (5,767,168 bytes)
+    const oneMbOffset = 2 * chunkBytes; // 1,048,576 bytes
+
+    test(
+      'delivers byte-exact 5.5 MB payload across 11 x 512 KB chunks past 1 MB boundary with redacted logs',
+      () async {
+        final payload = buildPayload(totalBytes);
+        final expectedHash = sha256.convert(payload).toString();
+        final recordedRanges = <String>[];
+        final logger = AppLogger();
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((HttpRequest req) async {
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
+          if (rangeHeader == null || rangeHeader.endsWith('-')) {
+            req.response.statusCode = HttpStatus.forbidden;
+            await req.response.close();
+            return;
+          }
+          recordedRanges.add(rangeHeader);
+          final spec = rangeHeader.replaceFirst('bytes=', '').split('-');
+          final start = int.parse(spec[0]);
+          final end = int.parse(spec[1]).clamp(0, payload.length - 1);
+          final slice = Uint8List.sublistView(payload, start, end + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'audio/webm');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          req.response.contentLength = slice.length;
+          req.response.add(slice);
+          await req.response.close();
+        });
+
+        final baseUrl = 'http://${server.address.host}:${server.port}';
+        final source = BoundedRangeAudioSource(
+          uri: Uri.parse(
+            '$baseUrl/full?itag=251&sig=SECRET_SIG&signature=SECRET_SIGN'
+            '&lsig=SECRET_LSIG&pot=SECRET_POT&n=SECRET_N&ip=1.2.3.4',
+          ),
+          contentLength: payload.length,
+          mimeType: 'audio/webm',
+          clientName: 'visionOs',
+          logger: logger,
+        );
+
+        // ignore: experimental_member_use
+        final response = await source.request();
+        expect(response.contentType, 'audio/webm');
+        expect(response.contentLength, totalBytes);
+
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in response.stream) {
+          builder.add(chunk);
+        }
+        final received = builder.takeBytes();
+
+        expect(received.length, totalBytes);
+        expect(sha256.convert(received).toString(), expectedHash);
+        expect(recordedRanges, hasLength(11));
+        expect(recordedRanges.first, 'bytes=0-${chunkBytes - 1}');
+        expect(
+          recordedRanges[2],
+          'bytes=$oneMbOffset-${oneMbOffset + chunkBytes - 1}',
+        );
+        expect(
+          recordedRanges.last,
+          'bytes=${10 * chunkBytes}-${totalBytes - 1}',
+        );
+
+        final logs = logger.exportText();
+        expect(logs, contains('itag=251'));
+        expect(logs, contains('Chunk HTTP 206'));
+        expect(logs, contains('Stream completed'));
+        expect(logs, isNot(contains('SECRET_SIG')));
+        expect(logs, isNot(contains('SECRET_SIGN')));
+        expect(logs, isNot(contains('SECRET_LSIG')));
+        expect(logs, isNot(contains('SECRET_POT')));
+        expect(logs, isNot(contains('SECRET_N')));
+        expect(logs, isNot(contains('1.2.3.4')));
+      },
+    );
+
+    test(
+      'recovers from short HTTP 206 read at 1 MB boundary without premature EOF',
+      () async {
+        final payload = buildPayload(totalBytes);
+        final expectedHash = sha256.convert(payload).toString();
+        final logger = AppLogger();
+        var truncateAtOneMbOnce = true;
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((HttpRequest req) async {
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)!;
+          final spec = rangeHeader.replaceFirst('bytes=', '').split('-');
+          final start = int.parse(spec[0]);
+          final end = int.parse(spec[1]).clamp(0, payload.length - 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'audio/webm');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          if (start == oneMbOffset && truncateAtOneMbOnce) {
+            truncateAtOneMbOnce = false;
+            const shortLen = 128 * 1024;
+            final shortSlice = Uint8List.sublistView(
+              payload,
+              start,
+              start + shortLen,
+            );
+            req.response.contentLength = shortSlice.length;
+            req.response.add(shortSlice);
+            await req.response.close();
+            return;
+          }
+          final slice = Uint8List.sublistView(payload, start, end + 1);
+          req.response.contentLength = slice.length;
+          req.response.add(slice);
+          await req.response.close();
+        });
+
+        final source = BoundedRangeAudioSource(
+          uri: Uri.parse('http://${server.address.host}:${server.port}/audio'),
+          contentLength: payload.length,
+          mimeType: 'audio/webm',
+          clientName: 'visionOs',
+          logger: logger,
+        );
+
+        // ignore: experimental_member_use
+        final response = await source.request();
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in response.stream) {
+          builder.add(chunk);
+        }
+        final received = builder.takeBytes();
+
+        expect(received.length, totalBytes);
+        expect(sha256.convert(received).toString(), expectedHash);
+        final logs = logger.exportText();
+        expect(
+          logs,
+          contains('Short HTTP 206 read at cursor=${oneMbOffset + 128 * 1024}'),
+        );
+        expect(logs, contains('retrying 1/2'));
+      },
+    );
+
+    test(
+      'refuses incompatible mid-stream refresh at 1 MB boundary without splicing',
+      () async {
+        final payload = buildPayload(totalBytes);
+        final logger = AppLogger();
+        var hitMismatchedPath = false;
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/mismatched') {
+            hitMismatchedPath = true;
+            req.response.statusCode = HttpStatus.partialContent;
+            await req.response.close();
+            return;
+          }
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)!;
+          final spec = rangeHeader.replaceFirst('bytes=', '').split('-');
+          final start = int.parse(spec[0]);
+          if (start >= oneMbOffset) {
+            req.response.statusCode = HttpStatus.forbidden;
+            await req.response.close();
+            return;
+          }
+          final end = int.parse(spec[1]).clamp(0, payload.length - 1);
+          final slice = Uint8List.sublistView(payload, start, end + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'audio/webm');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          req.response.contentLength = slice.length;
+          req.response.add(slice);
+          await req.response.close();
+        });
+
+        final baseUrl = 'http://${server.address.host}:${server.port}';
+        final source = BoundedRangeAudioSource(
+          uri: Uri.parse('$baseUrl/initial'),
+          contentLength: payload.length,
+          mimeType: 'audio/webm',
+          clientName: 'visionOs',
+          logger: logger,
+          onRefreshStream: ({String? failedClientName}) async {
+            return ResolvedTrackSource(
+              uri: Uri.parse('$baseUrl/mismatched'),
+              codec: AudioCodec.aac,
+              requiresBoundedRanges: true,
+              contentLength: payload.length,
+              mimeType: 'audio/mp4',
+              clientName: 'android',
+            );
+          },
+        );
+
+        // ignore: experimental_member_use
+        final response = await source.request();
+        await expectLater(
+          response.stream.drain<void>(),
+          throwsA(isA<HttpException>()),
+        );
+        expect(hitMismatchedPath, isFalse);
+        expect(
+          logger.exportText(),
+          contains('Refusing incompatible mid-stream refresh'),
+        );
+      },
+    );
+  });
+}
+
+final class _RecordingYtmRepo implements YouTubeMusicRepository {
+  _RecordingYtmRepo(this._resolve);
+
+  final Future<Result<YtmPlayableStream>> Function(
+    String videoId, {
+    required AudioQualityPreference quality,
+    bool forceRefresh,
+    String? preferredMimeType,
+    AudioCodec? preferredCodec,
+    bool preserveCodec,
+  })
+  _resolve;
+
+  @override
+  Future<Result<void>> clearMetadataCache() async => const Result.success(null);
+
+  @override
+  Future<Result<YtmAlbumDetails>> getAlbum(String albumId) async =>
+      const Result.failure(NetworkFailure('Unused'));
+
+  @override
+  Future<Result<YtmArtistDetails>> getArtist(String artistId) async =>
+      const Result.failure(NetworkFailure('Unused'));
+
+  @override
+  Future<Result<List<YtmDiscoveryItem>>> getCategoryPlaylists(
+    YtmCategoryTile category,
+  ) async => const Result.success(<YtmDiscoveryItem>[]);
+
+  @override
+  Future<Result<CachedResponse<YtmChartsData>>> getCharts({
+    bool forceRefresh = false,
+  }) async => const Result.failure(NetworkFailure('Unused'));
+
+  @override
+  Future<Result<CachedResponse<YtmExploreData>>> getExploreData({
+    bool forceRefresh = false,
+  }) async => const Result.failure(NetworkFailure('Unused'));
+
+  @override
+  Future<Result<CachedResponse<List<YtmHomeSection>>>> getHomeSections({
+    bool forceRefresh = false,
+  }) async => const Result.failure(NetworkFailure('Unused'));
+
+  @override
+  Future<Result<String?>> getLyricsText(String videoId) async =>
+      const Result.success(null);
+
+  @override
+  Future<Result<YtmPlaylistDetails>> getPlaylist(String playlistId) async =>
+      const Result.failure(NetworkFailure('Unused'));
+
+  @override
+  Future<Result<List<YtmDiscoveryItem>>> getRelatedSongs(
+    String videoId,
+  ) async => const Result.success(<YtmDiscoveryItem>[]);
+
+  @override
+  Future<Result<List<String>>> getSearchSuggestions(String query) async =>
+      const Result.success(<String>[]);
+
+  @override
+  Future<Result<YtmSongDetails>> getSong(String videoId) async =>
+      const Result.failure(NetworkFailure('Unused'));
+
+  @override
+  Future<Result<YtmPlayableStream>> resolvePlayableStream(
+    String videoId, {
+    required AudioQualityPreference quality,
+    bool forceRefresh = false,
+    String? preferredMimeType,
+    AudioCodec? preferredCodec,
+    bool preserveCodec = false,
+  }) => _resolve(
+    videoId,
+    quality: quality,
+    forceRefresh: forceRefresh,
+    preferredMimeType: preferredMimeType,
+    preferredCodec: preferredCodec,
+    preserveCodec: preserveCodec,
+  );
+
+  @override
+  Result<YtmUrlTarget> resolveUrl(Uri url) =>
+      const Result.failure(ValidationFailure('Unused'));
+
+  @override
+  Future<Result<YtmSearchResults>> search(
+    String query, {
+    YtmSearchFilter filter = YtmSearchFilter.all,
+    YtmSearchScope scope = YtmSearchScope.keyword,
+  }) async => Result.success(YtmSearchResults(query: query));
 }

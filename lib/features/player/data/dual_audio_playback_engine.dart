@@ -26,6 +26,10 @@ typedef TrackPlayRecordedCallback =
       required bool completed,
     });
 
+/// Callback notified when stream resolution normalizes or backfills metadata
+/// (`artist`, `durationMs`, or `codec`) for a track.
+typedef TrackMetadataBackfilledCallback = Future<void> Function(Track track);
+
 /// Dual-player audio playback coordinator supporting gapless `setAudioSources`
 /// queues (`crossfadeSeconds == 0`), synchronized dual-player volume crossfade
 /// (`crossfadeSeconds > 0`), shuffle, repeat, playback speed, and exponential
@@ -42,11 +46,12 @@ final class DualAudioPlaybackEngine {
     this._crossfadeTickInterval = const Duration(milliseconds: 50),
     this.onTrackPlayRecorded,
     this.onTrackPlayQualified,
+    this.onTrackMetadataBackfilled,
     Random? random,
   }) : _playerFactory =
            playerFactory ??
            ((BufferProfile profile) =>
-               JustAudioEnginePlayer(bufferProfile: profile)),
+               JustAudioEnginePlayer(bufferProfile: profile, logger: _logger)),
        _retryDelayBuilder =
            retryDelayBuilder ??
            ((int attempt) => Duration(seconds: 1 << (attempt - 1))),
@@ -71,6 +76,10 @@ final class DualAudioPlaybackEngine {
   /// Optional callback invoked once a track crosses the listen threshold
   /// (`>= 30s`, `>= 50%`, or completed) to increment SQLite `play_count`.
   final TrackPlayRecordedCallback? onTrackPlayQualified;
+
+  /// Optional callback invoked whenever `_applyResolvedMetadata` normalizes
+  /// or backfills `artist`, `durationMs`, or `codec` for a track.
+  final TrackMetadataBackfilledCallback? onTrackMetadataBackfilled;
 
   final BehaviorSubject<PlaybackStateSnapshot> _stateSubject =
       BehaviorSubject<PlaybackStateSnapshot>.seeded(
@@ -98,8 +107,20 @@ final class DualAudioPlaybackEngine {
   final Set<String> _manualQueueIds = <String>{};
   String? _standbyPreloadedTrackId;
   bool _standbyPreloaded = false;
-  final Map<String, ({String? clientName, AudioCodec codec})>
-  _lastResolvedMeta = <String, ({String? clientName, AudioCodec codec})>{};
+  final Map<
+    String,
+    ({String? clientName, AudioCodec codec, bool usedBoundedRanges})
+  >
+  _lastResolvedMeta =
+      <
+        String,
+        ({String? clientName, AudioCodec codec, bool usedBoundedRanges})
+      >{};
+  final Set<String> _boundedRangeFallbackIds = <String>{};
+  final Map<String, int> _reconnectAttemptsByTrackId = <String, int>{};
+  static const int _maxBoundedRangeFallbackIds = 200;
+  String? _milestoneTrackId;
+  final Set<int> _loggedMilestonesSec = <int>{};
 
   AudioQualityPreference _audioQuality = AudioQualityPreference.high;
   StreamingNetworkMode _networkMode = StreamingNetworkMode.all;
@@ -168,6 +189,7 @@ final class DualAudioPlaybackEngine {
           return;
         }
         _emit(state.copyWith(position: pos));
+        _maybeLogPlaybackMilestone(pos);
         _maybeQualifyPlayCount(pos);
         _maybeStartCrossfade(pos);
       }),
@@ -301,6 +323,7 @@ final class DualAudioPlaybackEngine {
     final generation = ++_loadGeneration;
     _unresolvedGaplessIndices.clear();
     _manualQueueIds.clear();
+    _reconnectAttemptsByTrackId.clear();
     _clearStandbyPreloadMarker();
 
     List<Track> effectiveTracks;
@@ -394,10 +417,16 @@ final class DualAudioPlaybackEngine {
         return targetResolved as FailureResult<ResolvedTrackSource>;
       }
 
+      final targetUseBounded = _shouldForceBoundedRanges(
+        targetTrack,
+        targetSourceValue,
+      );
       targetTrack = _applyResolvedMetadata(
         targetTrack,
         targetSourceValue,
         queueIndex: targetIndex,
+        usedBoundedRanges:
+            targetSourceValue.requiresBoundedRanges || targetUseBounded,
       );
 
       final sources = <AudioSource>[];
@@ -410,6 +439,7 @@ final class DualAudioPlaybackEngine {
               track: targetTrack,
               resolved: targetSourceValue,
               maxCacheSizeMb: _maxCacheSizeMb,
+              forceBoundedRanges: targetUseBounded,
             ),
           );
           continue;
@@ -441,6 +471,7 @@ final class DualAudioPlaybackEngine {
                 track: item,
                 resolved: value,
                 maxCacheSizeMb: _maxCacheSizeMb,
+                forceBoundedRanges: _shouldForceBoundedRanges(item, value),
               ),
             );
           case FailureResult<ResolvedTrackSource>():
@@ -482,6 +513,11 @@ final class DualAudioPlaybackEngine {
           ),
         );
         if (autoPlay) {
+          _logPlaybackMilestone(
+            targetTrack,
+            milestoneSec: 0,
+            pos: initialPosition,
+          );
           _startPlaybackFireAndForget(generation: generation);
         }
         if (_unresolvedGaplessIndices.isNotEmpty) {
@@ -520,16 +556,19 @@ final class DualAudioPlaybackEngine {
         );
         return Result.failure(failure);
       case Success<ResolvedTrackSource>(:final value):
+        final useBounded = _shouldForceBoundedRanges(targetTrack, value);
         targetTrack = _applyResolvedMetadata(
           targetTrack,
           value,
           queueIndex: targetIndex,
+          usedBoundedRanges: value.requiresBoundedRanges || useBounded,
         );
         try {
           final source = await _sourceBuilder.buildAudioSource(
             track: targetTrack,
             resolved: value,
             maxCacheSizeMb: _maxCacheSizeMb,
+            forceBoundedRanges: useBounded,
           );
           await _activePlayer.setVolume(_ducked ? 0.25 : 1.0);
           await _activePlayer.setSpeed(state.speed);
@@ -554,6 +593,11 @@ final class DualAudioPlaybackEngine {
             ),
           );
           if (autoPlay) {
+            _logPlaybackMilestone(
+              targetTrack,
+              milestoneSec: 0,
+              pos: initialPosition,
+            );
             _startPlaybackFireAndForget(generation: generation);
             unawaited(_preloadStandbyNext(generation: generation));
           }
@@ -606,15 +650,18 @@ final class DualAudioPlaybackEngine {
       case FailureResult<ResolvedTrackSource>(:final failure):
         return Result.failure(failure);
       case Success<ResolvedTrackSource>(:final value):
+        final useBounded = _shouldForceBoundedRanges(track, value);
         final updatedTrack = _applyResolvedMetadata(
           track,
           value,
           queueIndex: index,
+          usedBoundedRanges: value.requiresBoundedRanges || useBounded,
         );
         final source = await _sourceBuilder.buildAudioSource(
           track: updatedTrack,
           resolved: value,
           maxCacheSizeMb: _maxCacheSizeMb,
+          forceBoundedRanges: useBounded,
         );
         if (_isDisposed || generation != _loadGeneration) {
           return const Result.success(null);
@@ -643,11 +690,25 @@ final class DualAudioPlaybackEngine {
             forceRefresh: forceRefresh,
           )
           .timeout(AppConstants.streamResolutionTimeout);
-    } on TimeoutException catch (error) {
+    } on TimeoutException catch (error, stack) {
+      _logger.warning(
+        'AudioEngine',
+        'Stream resolution timed out for ${track.id} '
+            '(forceRefresh=$forceRefresh).',
+        error: error,
+        stackTrace: stack,
+      );
       return Result.failure(
         NetworkFailure('Stream connection timed out.', cause: error),
       );
-    } catch (error) {
+    } catch (error, stack) {
+      _logger.warning(
+        'AudioEngine',
+        'Stream resolution failed unexpectedly for ${track.id} '
+            '(forceRefresh=$forceRefresh): $error',
+        error: error,
+        stackTrace: stack,
+      );
       return Result.failure(
         UnexpectedFailure('Could not prepare audio stream.', cause: error),
       );
@@ -762,15 +823,18 @@ final class DualAudioPlaybackEngine {
     }
     if (resolved case Success<ResolvedTrackSource>(:final value)) {
       try {
+        final useBounded = _shouldForceBoundedRanges(nextTrack, value);
         final enriched = _applyResolvedMetadata(
           nextTrack,
           value,
           queueIndex: currentNextIndex,
+          usedBoundedRanges: value.requiresBoundedRanges || useBounded,
         );
         final source = await _sourceBuilder.buildAudioSource(
           track: enriched,
           resolved: value,
           maxCacheSizeMb: _maxCacheSizeMb,
+          forceBoundedRanges: useBounded,
         );
         if (_isDisposed || generation != _loadGeneration || _isCrossfading) {
           return;
@@ -784,7 +848,13 @@ final class DualAudioPlaybackEngine {
         );
         _standbyPreloaded = true;
         _standbyPreloadedTrackId = nextTrack.id;
-      } catch (_) {
+      } catch (error, stack) {
+        _logger.warning(
+          'AudioEngine',
+          'Standby preload failed for ${nextTrack.id}: $error',
+          error: error,
+          stackTrace: stack,
+        );
         _clearStandbyPreloadMarker();
       }
     }
@@ -897,6 +967,9 @@ final class DualAudioPlaybackEngine {
     }
     await _cancelCrossfade();
     final target = state.queue[index];
+    if (state.currentTrack?.id != target.id) {
+      _reconnectAttemptsByTrackId.remove(target.id);
+    }
 
     if (_usesSingleGaplessQueue && state.status != PlayerStatus.error) {
       final generation = _loadGeneration;
@@ -1364,6 +1437,7 @@ final class DualAudioPlaybackEngine {
     _gaplessSources.clear();
     _unshuffledQueue = null;
     _manualQueueIds.clear();
+    _reconnectAttemptsByTrackId.clear();
     await _primaryPlayer.stop();
     await _secondaryPlayer.stop();
     await _primaryPlayer.clearAudioSources();
@@ -1433,6 +1507,7 @@ final class DualAudioPlaybackEngine {
     if (track == null) {
       return const Result.success(null);
     }
+    _reconnectAttemptsByTrackId.remove(track.id);
     final generation = ++_loadGeneration;
     return _loadCurrentMode(
       tracks: state.queue,
@@ -1493,7 +1568,13 @@ final class DualAudioPlaybackEngine {
         await incoming.setVolume(0.0);
         await incoming.setSpeed(state.speed);
         unawaited(incoming.play());
-      } catch (_) {
+      } catch (error, stack) {
+        _logger.warning(
+          'AudioEngine',
+          'Crossfade start failed (preloaded) for ${nextTrack.id}: $error',
+          error: error,
+          stackTrace: stack,
+        );
         _isCrossfading = false;
         return;
       }
@@ -1509,16 +1590,24 @@ final class DualAudioPlaybackEngine {
           return;
         case Success<ResolvedTrackSource>(:final value):
           try {
+            final useBounded = _shouldForceBoundedRanges(nextTrack, value);
             final source = await _sourceBuilder.buildAudioSource(
               track: nextTrack,
               resolved: value,
               maxCacheSizeMb: _maxCacheSizeMb,
+              forceBoundedRanges: useBounded,
             );
             await incoming.setVolume(0.0);
             await incoming.setSpeed(state.speed);
             await incoming.setAudioSources(<AudioSource>[source]);
             unawaited(incoming.play());
-          } catch (_) {
+          } catch (error, stack) {
+            _logger.warning(
+              'AudioEngine',
+              'Crossfade start failed (fresh resolve) for ${nextTrack.id}: $error',
+              error: error,
+              stackTrace: stack,
+            );
             _isCrossfading = false;
             return;
           }
@@ -1592,12 +1681,33 @@ final class DualAudioPlaybackEngine {
           (dur - pos) > const Duration(seconds: 2);
       final endedUnplayed =
           !isLive && dur <= Duration.zero && pos <= Duration.zero;
+      final meta = _lastResolvedMeta[current.id];
       if (endedEarly || endedUnplayed) {
+        _logger.warning(
+          'AudioEngine',
+          'Abnormal EOF on ${current.id}: posMs=${pos.inMilliseconds} '
+              'durMs=${dur.inMilliseconds} isLive=$isLive '
+              'endedEarly=$endedEarly endedUnplayed=$endedUnplayed '
+              'client=${meta?.clientName ?? "<none>"} '
+              'codec=${meta?.codec.name ?? current.codec.name}',
+        );
         await _handlePlaybackError(
           const NetworkFailure('Audio stream ended prematurely.'),
         );
         return;
       }
+
+      _reconnectAttemptsByTrackId.remove(current.id);
+      _logger.info(
+        'AudioEngine',
+        'Playback milestone completed trackId=${current.id} '
+            'posMs=${pos.inMilliseconds} durMs=${dur.inMilliseconds} '
+            'bufferedMs=${state.bufferedPosition.inMilliseconds} '
+            'isLive=$isLive '
+            'client=${meta?.clientName ?? "<none>"} '
+            'codec=${meta?.codec.name ?? current.codec.name} '
+            'transport=${meta?.usedBoundedRanges == true ? "boundedRange" : "directUri"}',
+      );
 
       await _recordPlayIfNeeded(
         current,
@@ -1652,11 +1762,21 @@ final class DualAudioPlaybackEngine {
     if (track.isRemoteSource && !_isReconnecting) {
       _isReconnecting = true;
       final generation = _loadGeneration;
-      for (
-        var attempt = 1;
-        attempt <= AppConstants.maxReconnectAttempts;
-        attempt++
-      ) {
+      var lastError = error;
+      var usedAttempts = _reconnectAttemptsByTrackId[track.id] ?? 0;
+
+      if (usedAttempts >= AppConstants.maxReconnectAttempts) {
+        _logger.warning(
+          'AudioEngine',
+          'Reconnect budget exhausted ($usedAttempts/'
+              '${AppConstants.maxReconnectAttempts}) for ${track.id}; '
+              'not retrying again.',
+        );
+      }
+
+      while (usedAttempts < AppConstants.maxReconnectAttempts) {
+        final attempt = ++usedAttempts;
+        _reconnectAttemptsByTrackId[track.id] = attempt;
         if (_isDisposed || generation != _loadGeneration) {
           _isReconnecting = false;
           return const Result.success(null);
@@ -1668,7 +1788,14 @@ final class DualAudioPlaybackEngine {
             status: PlayerStatus.buffering,
           ),
         );
-        await Future<void>.delayed(_retryDelayBuilder(attempt));
+        final delay = _retryDelayBuilder(attempt);
+        _logger.info(
+          'AudioEngine',
+          'Reconnect attempt $attempt/${AppConstants.maxReconnectAttempts} '
+              'for ${track.id} in ${delay.inMilliseconds}ms '
+              'resumePosMs=${resumePosition.inMilliseconds}',
+        );
+        await Future<void>.delayed(delay);
         if (_isDisposed || generation != _loadGeneration) {
           _isReconnecting = false;
           return const Result.success(null);
@@ -1676,35 +1803,86 @@ final class DualAudioPlaybackEngine {
         if (_maxCacheSizeMb > 0) {
           await _sourceBuilder.invalidateCache(track.id);
         }
-        _reportTrackFailure(track);
+        _reportTrackFailure(track, lastError);
         final resolved = await _resolveWithTimeout(track, forceRefresh: true);
         if (resolved case Success<ResolvedTrackSource>(:final value)) {
           try {
+            final useBounded = _shouldForceBoundedRanges(track, value);
+            final effectiveBounded = value.requiresBoundedRanges || useBounded;
             final enrichedTrack = _applyResolvedMetadata(
               track,
               value,
               queueIndex: state.currentIndex,
+              usedBoundedRanges: effectiveBounded,
             );
             final source = await _sourceBuilder.buildAudioSource(
               track: enrichedTrack,
               resolved: value,
               maxCacheSizeMb: _maxCacheSizeMb,
+              forceBoundedRanges: useBounded,
             );
             final targetPos = enrichedTrack.isLiveStream
                 ? Duration.zero
                 : resumePosition;
             Duration? duration;
-            if (_usesSingleGaplessQueue &&
-                state.queue.length > 1 &&
-                _gaplessSources.length == state.queue.length) {
+            if (_usesSingleGaplessQueue && state.queue.length > 1) {
               final idx = state.currentIndex.clamp(0, state.queue.length - 1);
-              _unresolvedGaplessIndices.remove(idx);
-              _gaplessSources[idx] = source;
+              final rebuiltSources = <AudioSource>[];
+              final rebuiltUnresolved = <int>{};
+              for (var i = 0; i < state.queue.length; i++) {
+                if (i == idx) {
+                  rebuiltSources.add(source);
+                  continue;
+                }
+                final item = state.queue[i];
+                if (item.sourceType == TrackSourceType.youtubeMusic) {
+                  rebuiltUnresolved.add(i);
+                  rebuiltSources.add(_placeholderAudioSource(item));
+                  continue;
+                }
+                final itemResolved = await _resolveWithTimeout(item);
+                if (_isDisposed || generation != _loadGeneration) {
+                  _isReconnecting = false;
+                  return const Result.success(null);
+                }
+                if (itemResolved case Success<ResolvedTrackSource>(
+                  value: final itemSourceVal,
+                )) {
+                  rebuiltSources.add(
+                    await _sourceBuilder.buildAudioSource(
+                      track: item,
+                      resolved: itemSourceVal,
+                      maxCacheSizeMb: _maxCacheSizeMb,
+                      forceBoundedRanges: _shouldForceBoundedRanges(
+                        item,
+                        itemSourceVal,
+                      ),
+                    ),
+                  );
+                } else {
+                  rebuiltUnresolved.add(i);
+                  rebuiltSources.add(_placeholderAudioSource(item));
+                }
+              }
               duration = await _activePlayer.setAudioSources(
-                _gaplessSources,
+                rebuiltSources,
                 initialIndex: idx,
                 initialPosition: targetPos,
               );
+              _unresolvedGaplessIndices
+                ..clear()
+                ..addAll(rebuiltUnresolved);
+              _gaplessSources
+                ..clear()
+                ..addAll(rebuiltSources);
+              if (_unresolvedGaplessIndices.isNotEmpty) {
+                unawaited(
+                  _preResolveNextGaplessSources(
+                    generation: generation,
+                    aroundIndex: idx,
+                  ),
+                );
+              }
             } else {
               duration = await _activePlayer.setAudioSources(
                 <AudioSource>[source],
@@ -1713,6 +1891,15 @@ final class DualAudioPlaybackEngine {
               );
             }
             _isReconnecting = false;
+            _logger.info(
+              'AudioEngine',
+              'Reconnect attempt $attempt succeeded for ${track.id}: '
+                  'client=${value.clientName ?? "<none>"} '
+                  'codec=${value.codec.name} '
+                  'transport=${effectiveBounded ? "boundedRange" : "directUri"} '
+                  'durMs=${(duration ?? enrichedTrack.duration).inMilliseconds} '
+                  'resumePosMs=${targetPos.inMilliseconds}',
+            );
             _emit(
               state.copyWith(
                 isReconnecting: false,
@@ -1726,9 +1913,20 @@ final class DualAudioPlaybackEngine {
               _startPlaybackFireAndForget(generation: generation);
             }
             return const Result.success(null);
-          } catch (_) {
-            // Continue to next exponential retry attempt.
+          } catch (retryError, retryStack) {
+            lastError = retryError;
+            _logger.warning(
+              'AudioEngine',
+              'Reconnect attempt $attempt reload failed for ${track.id}: '
+                  '$retryError',
+              error: retryError,
+              stackTrace: retryStack,
+            );
           }
+        } else if (resolved case FailureResult<ResolvedTrackSource>(
+          :final failure,
+        )) {
+          lastError = failure;
         }
       }
       _isReconnecting = false;
@@ -1854,28 +2052,60 @@ final class DualAudioPlaybackEngine {
     Track track,
     ResolvedTrackSource resolved, {
     required int queueIndex,
+    bool? usedBoundedRanges,
   }) {
     _lastResolvedMeta[track.id] = (
       clientName: resolved.clientName,
       codec: resolved.codec,
+      usedBoundedRanges: usedBoundedRanges ?? resolved.requiresBoundedRanges,
     );
 
     var updated = track;
+    final backfilledFields = <String>[];
+    final normalizedExistingArtist = Track.normalizeArtistName(updated.artist);
+    if (normalizedExistingArtist != updated.artist) {
+      updated = updated.copyWith(
+        artist: normalizedExistingArtist.isEmpty
+            ? 'Unknown Artist'
+            : normalizedExistingArtist,
+      );
+      backfilledFields.add('artist="${updated.artist}"');
+    }
     if (updated.codec == AudioCodec.unknown &&
         resolved.codec != AudioCodec.unknown) {
       updated = updated.copyWith(codec: resolved.codec);
+      backfilledFields.add('codec=${resolved.codec.name}');
     }
-    final resolvedArtist = resolved.artist?.trim();
-    if ((updated.artist.trim().isEmpty || updated.artist == 'Unknown Artist') &&
-        resolvedArtist != null &&
-        resolvedArtist.isNotEmpty) {
+    final resolvedArtist = Track.normalizeArtistName(resolved.artist ?? '');
+    if ((updated.artist.trim().isEmpty ||
+            updated.artist.trim().toLowerCase() == 'unknown artist') &&
+        resolvedArtist.isNotEmpty &&
+        resolvedArtist.toLowerCase() != 'unknown artist') {
       updated = updated.copyWith(artist: resolvedArtist);
+      backfilledFields.add('artist="$resolvedArtist"');
     }
     final resolvedDurationMs = resolved.durationMs;
     if (updated.durationMs <= 0 &&
         resolvedDurationMs != null &&
         resolvedDurationMs > 0) {
       updated = updated.copyWith(durationMs: resolvedDurationMs);
+      backfilledFields.add('durationMs=$resolvedDurationMs');
+    }
+
+    if (backfilledFields.isNotEmpty) {
+      _logger.info(
+        'AudioEngine',
+        'Backfilled metadata for ${track.id}: ${backfilledFields.join(", ")} '
+            '(client=${resolved.clientName ?? "<none>"})',
+      );
+    }
+    if (updated.artist.trim().isEmpty ||
+        updated.artist.trim().toLowerCase() == 'unknown artist') {
+      _logger.warning(
+        'AudioEngine',
+        'Track ${track.id} still has unresolved artist="${updated.artist}" '
+            'after stream resolution (client=${resolved.clientName ?? "<none>"}).',
+      );
     }
 
     if (updated != track &&
@@ -1892,23 +2122,158 @@ final class DualAudioPlaybackEngine {
         ),
       );
     }
+    if (updated != track) {
+      final backfillCb = onTrackMetadataBackfilled;
+      if (backfillCb != null) {
+        unawaited(
+          backfillCb(updated).catchError((Object error, StackTrace stack) {
+            _logger.warning(
+              'AudioEngine',
+              'Failed to persist backfilled metadata for ${track.id}: $error',
+              error: error,
+              stackTrace: stack,
+            );
+          }),
+        );
+      }
+    }
     return updated;
   }
 
-  void _reportTrackFailure(Track track) {
+  bool _shouldForceBoundedRanges(Track track, ResolvedTrackSource resolved) {
+    if (resolved.isLiveStream ||
+        track.sourceType != TrackSourceType.youtubeMusic) {
+      return false;
+    }
+    if (_boundedRangeFallbackIds.contains(track.id)) {
+      return true;
+    }
+    final extId = track.externalId;
+    return extId != null &&
+        extId.isNotEmpty &&
+        _boundedRangeFallbackIds.contains(extId);
+  }
+
+  void _markBoundedRangeFallback(Track track) {
+    for (final id in <String>[
+      track.id,
+      if (track.externalId != null && track.externalId!.isNotEmpty)
+        track.externalId!,
+    ]) {
+      if (_boundedRangeFallbackIds.length >= _maxBoundedRangeFallbackIds &&
+          !_boundedRangeFallbackIds.contains(id)) {
+        _boundedRangeFallbackIds.remove(_boundedRangeFallbackIds.first);
+      }
+      _boundedRangeFallbackIds.add(id);
+    }
+  }
+
+  static bool _isDecoderOrFormatError(Object error) {
+    if (error is EnginePlaybackException) {
+      final code = error.code;
+      if ((code >= 3001 && code <= 3004) ||
+          (code >= 4001 && code <= 4005) ||
+          (code >= 5001 && code <= 5002)) {
+        return true;
+      }
+    }
+    final text = error.toString().toLowerCase();
+    return text.contains('decoder') ||
+        text.contains('decoding') ||
+        text.contains('unrecognized input') ||
+        text.contains('unsupported format') ||
+        text.contains('unsupported container') ||
+        text.contains('malformed') ||
+        text.contains('codec');
+  }
+
+  static bool _isRangeOrForbiddenError(Object error) {
+    if (error is EnginePlaybackException) {
+      if (error.code == 2003 || error.code == 2004) {
+        return true;
+      }
+    }
+    final text = error.toString().toLowerCase();
+    return text.contains('403') ||
+        text.contains('416') ||
+        text.contains('forbidden') ||
+        text.contains('range') ||
+        text.contains('invalid response code') ||
+        text.contains('requested range not satisfiable');
+  }
+
+  void _reportTrackFailure(Track track, Object error) {
     final lastMeta = _lastResolvedMeta[track.id];
+    final isDecoderError = _isDecoderOrFormatError(error);
+    final codecToBlacklist = isDecoderError ? lastMeta?.codec : null;
+
+    if (track.sourceType == TrackSourceType.youtubeMusic &&
+        !(lastMeta?.usedBoundedRanges ?? false) &&
+        _isRangeOrForbiddenError(error)) {
+      _markBoundedRangeFallback(track);
+      _logger.info(
+        'AudioEngine',
+        'Switching ${track.id} from directUri to boundedRange fallback after '
+            'error: $error',
+      );
+    }
+
     _streamResolver.reportStreamFailure(
       track.id,
       clientName: lastMeta?.clientName,
-      codec: lastMeta?.codec,
+      codec: codecToBlacklist,
     );
     if (track.externalId != null && track.externalId!.isNotEmpty) {
       _streamResolver.reportStreamFailure(
         track.externalId!,
         clientName: lastMeta?.clientName,
-        codec: lastMeta?.codec,
+        codec: codecToBlacklist,
       );
     }
+  }
+
+  void _maybeLogPlaybackMilestone(Duration pos) {
+    final track = state.currentTrack;
+    if (track == null || !state.playing) {
+      return;
+    }
+    if (_milestoneTrackId != track.id) {
+      _milestoneTrackId = track.id;
+      _loggedMilestonesSec.clear();
+    }
+    if (pos.inMilliseconds <= 1000 && _loggedMilestonesSec.length > 1) {
+      _loggedMilestonesSec.clear();
+    }
+    for (final sec in const <int>[0, 30, 60]) {
+      if (pos.inSeconds >= sec && !_loggedMilestonesSec.contains(sec)) {
+        _logPlaybackMilestone(track, milestoneSec: sec, pos: pos);
+      }
+    }
+  }
+
+  void _logPlaybackMilestone(
+    Track track, {
+    required int milestoneSec,
+    required Duration pos,
+  }) {
+    if (_milestoneTrackId != track.id) {
+      _milestoneTrackId = track.id;
+      _loggedMilestonesSec.clear();
+    }
+    if (!_loggedMilestonesSec.add(milestoneSec)) {
+      return;
+    }
+    final meta = _lastResolvedMeta[track.id];
+    _logger.info(
+      'AudioEngine',
+      'Playback milestone ${milestoneSec}s trackId=${track.id} '
+          'posMs=${pos.inMilliseconds} '
+          'durMs=${state.duration.inMilliseconds} '
+          'bufferedMs=${state.bufferedPosition.inMilliseconds} '
+          'client=${meta?.clientName ?? "<none>"} '
+          'codec=${meta?.codec.name ?? track.codec.name} '
+          'transport=${meta?.usedBoundedRanges == true ? "boundedRange" : "directUri"}',
+    );
   }
 
   void _emit(PlaybackStateSnapshot next) {

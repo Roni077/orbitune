@@ -1430,4 +1430,23 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get commonLoadMore => 'Cargar más';
+
+  @override
+  String get settingsExportDebugLogs => 'Guardar registros en Descargas';
+
+  @override
+  String get settingsExportDebugLogsSubtitle =>
+      'Exportar diagnósticos redactados de reproducción y streaming';
+
+  @override
+  String get settingsShareDebugLogsAction => 'Compartir';
+
+  @override
+  String feedbackDebugLogsSaved(String path) {
+    return 'Registros guardados en $path.';
+  }
+
+  @override
+  String get feedbackDebugLogsSaveFailed =>
+      'No se pudieron guardar los registros.';
 }

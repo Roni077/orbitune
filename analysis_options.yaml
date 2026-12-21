@@ -5,6 +5,8 @@ analyzer:
     - "**/*.g.dart"
     - "**/*.freezed.dart"
     - "lib/l10n/app_localizations*.dart"
+    - "reference/**"
+    - "packages/youtube_explode_dart/**"
   language:
     strict-casts: true
     strict-inference: true

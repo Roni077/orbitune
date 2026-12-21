@@ -155,6 +155,24 @@ final class QueuePersistenceRepository {
     }
   }
 
+  /// Persists backfilled track metadata (such as normalized `artist`,
+  /// `durationMs`, and `codec`) into SQLite `tracks` via
+  /// `ON CONFLICT(id) DO UPDATE` without logging a new play event.
+  Future<Result<void>> updateTrackMetadata(Track track) async {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final res = await _databaseHelper.upsertTrack(
+      track.toSqliteRow(nowMs: nowMs),
+    );
+    if (res case FailureResult<void>(:final failure)) {
+      _logger.warning(
+        'QueuePersistence',
+        'Failed to persist backfilled metadata for ${track.id}: '
+            '${failure.message}',
+      );
+    }
+    return res;
+  }
+
   /// Upserts [track] metadata and logs a play event in `playback_history`.
   Future<Result<void>> recordTrackPlay(
     Track track, {

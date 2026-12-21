@@ -54,6 +54,7 @@ OrbituneAudioHandler createOrbituneAudioHandler({
       );
   final sourceBuilder = StreamingSourceBuilder(
     cacheManager: resolvedCacheManager,
+    logger: logger,
   );
   final streamResolver = DefaultTrackStreamResolver(
     connectivityService: connectivity,
@@ -92,6 +93,9 @@ OrbituneAudioHandler createOrbituneAudioHandler({
             completed: completed,
           );
         },
+    onTrackMetadataBackfilled: (Track track) async {
+      await persistence.updateTrackMetadata(track);
+    },
   );
 
   return OrbituneAudioHandler(

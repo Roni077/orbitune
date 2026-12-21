@@ -180,6 +180,21 @@ sealed class Track with _$Track {
   bool get canDownload =>
       isDownloadable && sourceType != TrackSourceType.youtubeMusic;
 
+  static final RegExp _topicSuffixPattern = RegExp(
+    r'(?:^|\s+)[-–—]\s*topic\s*$',
+    caseSensitive: false,
+  );
+
+  /// Trims whitespace and removes a trailing YouTube Music `- Topic` /
+  /// `– Topic` / `— Topic` channel suffix (case-insensitive).
+  static String normalizeArtistName(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return '';
+    }
+    return trimmed.replaceFirst(_topicSuffixPattern, '').trim();
+  }
+
   /// Whether playback relies on remote network transport rather than local
   /// storage.
   bool get isRemoteSource =>

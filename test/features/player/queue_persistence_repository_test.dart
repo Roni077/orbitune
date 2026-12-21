@@ -218,5 +218,90 @@ void main() {
         expect(value.position, const Duration(seconds: 15));
       },
     );
+
+    test(
+      'updateTrackMetadata backfills artist/duration/codec without adding history and preserves real values',
+      () async {
+        const initialTrack = Track(
+          id: 'yt_backfill_1',
+          sourceType: TrackSourceType.youtubeMusic,
+          externalId: 'yt_backfill_1',
+          title: 'Aaro Ekbar',
+          artist: 'Unknown Artist',
+          durationMs: 0,
+          codec: AudioCodec.unknown,
+        );
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        await dbHelper.upsertTrack(initialTrack.toSqliteRow(nowMs: nowMs));
+
+        // Link track into a playlist to verify ON CONFLICT DO UPDATE does not
+        // cascade-delete playlist_tracks.
+        final db = await dbHelper.database;
+        await db.insert('playlists', <String, Object?>{
+          'id': 'pl_keep',
+          'name': 'Keep Me',
+          'description': '',
+          'is_smart': 0,
+          'is_favorite': 0,
+          'created_at_ms': nowMs,
+          'updated_at_ms': nowMs,
+        });
+        await db.insert('playlist_tracks', <String, Object?>{
+          'playlist_id': 'pl_keep',
+          'track_id': 'yt_backfill_1',
+          'position': 0,
+          'added_at_ms': nowMs,
+        });
+
+        final enriched = initialTrack.copyWith(
+          artist: 'Rupam Islam & Fossils',
+          durationMs: 405000,
+          codec: AudioCodec.ogg,
+        );
+        final updateRes = await repo.updateTrackMetadata(enriched);
+        expect(updateRes.isSuccess, isTrue);
+
+        var rows = await db.query(
+          'tracks',
+          where: 'id = ?',
+          whereArgs: <Object?>['yt_backfill_1'],
+        );
+        expect(rows.single['artist'], 'Rupam Islam & Fossils');
+        expect(rows.single['duration_ms'], 405000);
+        expect(rows.single['codec'], 'ogg');
+        expect(rows.single['play_count'], 0);
+
+        // No playback_history event was recorded.
+        expect(await db.query('playback_history'), isEmpty);
+        // Foreign key playlist_tracks row survived.
+        expect(await db.query('playlist_tracks'), hasLength(1));
+
+        // Regression guard: later upsert with Unknown Artist/0/unknown keeps
+        // previously recovered values.
+        final regressed = await repo.updateTrackMetadata(initialTrack);
+        expect(regressed.isSuccess, isTrue);
+
+        rows = await db.query(
+          'tracks',
+          where: 'id = ?',
+          whereArgs: <Object?>['yt_backfill_1'],
+        );
+        expect(rows.single['artist'], 'Rupam Islam & Fossils');
+        expect(rows.single['duration_ms'], 405000);
+        expect(rows.single['codec'], 'ogg');
+
+        // Normalizing '- Topic' replaces old '- Topic' value cleanly.
+        await repo.updateTrackMetadata(
+          enriched.copyWith(artist: 'Anupam Roy - Topic'),
+        );
+        await repo.updateTrackMetadata(enriched.copyWith(artist: 'Anupam Roy'));
+        rows = await db.query(
+          'tracks',
+          where: 'id = ?',
+          whereArgs: <Object?>['yt_backfill_1'],
+        );
+        expect(rows.single['artist'], 'Anupam Roy');
+      },
+    );
   });
 }

@@ -11,6 +11,7 @@ import 'package:orbitune/core/network/network_connectivity_service.dart';
 import 'package:orbitune/core/routing/app_routes.dart';
 import 'package:orbitune/core/theme/app_theme.dart';
 import 'package:orbitune/core/theme/orbitune_design_tokens.dart';
+import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/player/presentation/player_providers.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
 import 'package:orbitune/features/settings/presentation/settings_notifier.dart';
@@ -301,6 +302,9 @@ class _OfflineStubYouTubeMusicRepository implements YouTubeMusicRepository {
     String videoId, {
     required AudioQualityPreference quality,
     bool forceRefresh = false,
+    String? preferredMimeType,
+    AudioCodec? preferredCodec,
+    bool preserveCodec = false,
   }) async => const Result.failure(NetworkFailure('Offline', isOffline: true));
 
   @override

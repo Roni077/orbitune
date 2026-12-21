@@ -117,6 +117,9 @@ class _StubOfflineYtmRepo implements YouTubeMusicRepository {
     String videoId, {
     required AudioQualityPreference quality,
     bool forceRefresh = false,
+    String? preferredMimeType,
+    AudioCodec? preferredCodec,
+    bool preserveCodec = false,
   }) async => const Result.failure(NetworkFailure('Offline', isOffline: true));
   @override
   Result<YtmUrlTarget> resolveUrl(Uri url) =>

@@ -35,15 +35,17 @@ final ytmClientAdapterProvider = Provider<YtMusicClientAdapter>(
 
 /// Provides the platform headless WebView session bridge.
 final youTubeSessionBridgeProvider = Provider<YouTubeSessionBridge>(
-  (Ref ref) => const MethodChannelYouTubeSessionBridge(),
+  (Ref ref) =>
+      MethodChannelYouTubeSessionBridge(logger: ref.watch(appLoggerProvider)),
 );
 
 /// Provides the lazy [YtStreamResolver] backed by `youtube_explode_dart`.
 final ytStreamResolverProvider = Provider<YtStreamResolver>((Ref ref) {
   final bridge = ref.watch(youTubeSessionBridgeProvider);
+  final logger = ref.watch(appLoggerProvider);
   final resolver = YtStreamResolver(
-    client: YoutubeExplodeStreamClient(sessionBridge: bridge),
-    logger: ref.watch(appLoggerProvider),
+    client: YoutubeExplodeStreamClient(sessionBridge: bridge, logger: logger),
+    logger: logger,
     sessionBridge: bridge,
   );
   ref.onDispose(resolver.dispose);
@@ -89,22 +91,26 @@ YouTubeStreamResolverDelegate createYouTubeStreamDelegate(
           headers: stream.headers,
           isLiveStream: stream.isHls,
           isCacheable: false,
-          requiresBoundedRanges: !stream.isHls,
+          requiresBoundedRanges: false,
           contentLength: stream.contentLength,
           mimeType: stream.mimeType,
           clientName: stream.clientName,
           artist: stream.artist,
           durationMs: stream.durationMs,
           onRefreshStream: ({String? failedClientName}) async {
+            // Rotate clients without blacklisting the active codec so a
+            // mid-stream refresh never splices a different container.
             onReportFailure?.call(
               videoId,
               clientName: failedClientName ?? stream.clientName,
-              codec: stream.codec,
             );
             final refreshed = await repository.resolvePlayableStream(
               videoId,
               quality: quality,
               forceRefresh: true,
+              preferredMimeType: stream.mimeType,
+              preferredCodec: stream.codec,
+              preserveCodec: true,
             );
             return refreshed.fold(
               onSuccess: (YtmPlayableStream next) => ResolvedTrackSource(

@@ -7,6 +7,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : AudioServiceActivity() {
     private var ytSessionChannel: YouTubeSessionChannel? = null
+    private var debugLogChannel: DebugLogExportChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -31,11 +32,20 @@ class MainActivity : AudioServiceActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             "com.orbitune.music/yt_session",
         ).setMethodCallHandler(sessionChannel)
+
+        val logChannel = DebugLogExportChannel(applicationContext)
+        debugLogChannel = logChannel
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.orbitune.music/debug_log",
+        ).setMethodCallHandler(logChannel)
     }
 
     override fun onDestroy() {
         ytSessionChannel?.dispose()
         ytSessionChannel = null
+        debugLogChannel?.dispose()
+        debugLogChannel = null
         super.onDestroy()
     }
 }

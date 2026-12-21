@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:just_audio/just_audio.dart';
+import 'package:orbitune/core/logging/app_logger.dart';
 import 'package:orbitune/features/player/data/streaming_source_builder.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
 
@@ -33,6 +34,39 @@ enum EngineLoopMode {
 
   /// Loop the entire source list.
   all,
+}
+
+/// Structured playback error preserving ExoPlayer/AVPlayer error code,
+/// message, queue index, and processing state for diagnostics.
+final class EnginePlaybackException implements Exception {
+  /// Creates an [EnginePlaybackException].
+  const EnginePlaybackException({
+    required this.code,
+    required this.message,
+    required this.processingState,
+    this.index,
+    this.cause,
+  });
+
+  /// Native player exception code (e.g., ExoPlayer `PlaybackException` code).
+  final int code;
+
+  /// Human-readable error message from the underlying player.
+  final String? message;
+
+  /// Active queue index when the error occurred, if known.
+  final int? index;
+
+  /// Processing state active when the error was emitted.
+  final EngineProcessingState processingState;
+
+  /// Original [PlayerException], when emitted by `just_audio`.
+  final PlayerException? cause;
+
+  @override
+  String toString() =>
+      'EnginePlaybackException(code=$code, index=$index, '
+      'state=${processingState.name}, message=$message)';
 }
 
 /// Snapshot emitted by [AudioEnginePlayer.playerStateStream].
@@ -170,6 +204,7 @@ final class JustAudioEnginePlayer implements AudioEnginePlayer {
   factory JustAudioEnginePlayer({
     BufferProfile bufferProfile = BufferProfile.balanced,
     AudioPipeline? audioPipeline,
+    AppLogger? logger,
   }) {
     final equalizer = Platform.isAndroid ? AndroidEqualizer() : null;
     final loudnessEnhancer = Platform.isAndroid
@@ -194,6 +229,7 @@ final class JustAudioEnginePlayer implements AudioEnginePlayer {
       player,
       equalizer,
       loudnessEnhancer,
+      logger,
     );
   }
 
@@ -202,9 +238,18 @@ final class JustAudioEnginePlayer implements AudioEnginePlayer {
     this._player,
     this._equalizer,
     this._loudnessEnhancer,
+    this._logger,
   ) {
     _errorSub = _player.errorStream.listen((PlayerException error) {
-      _errorController.add(error);
+      final enriched = EnginePlaybackException(
+        code: error.code,
+        message: error.message,
+        index: error.index,
+        processingState: _mapState(_player.processingState),
+        cause: error,
+      );
+      _logger?.warning('AudioEnginePlayer', enriched.toString());
+      _errorController.add(enriched);
     });
   }
 
@@ -212,6 +257,7 @@ final class JustAudioEnginePlayer implements AudioEnginePlayer {
   final AudioPlayer _player;
   final AndroidEqualizer? _equalizer;
   final AndroidLoudnessEnhancer? _loudnessEnhancer;
+  final AppLogger? _logger;
   final StreamController<Object> _errorController =
       StreamController<Object>.broadcast();
   late final StreamSubscription<PlayerException> _errorSub;
@@ -360,8 +406,11 @@ final class JustAudioEnginePlayer implements AudioEnginePlayer {
       if (enabled) {
         await enhancer.setTargetGain(targetGainDb.clamp(-15.0, 15.0));
       }
-    } catch (_) {
-      // Ignore unsupported device audio HAL errors.
+    } catch (error) {
+      _logger?.debug(
+        'AudioEnginePlayer',
+        'setLoudnessEnhancer ignored (enabled=$enabled, gain=$targetGainDb): $error',
+      );
     }
   }
 
@@ -391,8 +440,11 @@ final class JustAudioEnginePlayer implements AudioEnginePlayer {
         );
         await bands[i].setGain(gain);
       }
-    } catch (_) {
-      // Ignore when audio player has not yet initialized a session.
+    } catch (error) {
+      _logger?.debug(
+        'AudioEnginePlayer',
+        'setFallbackEqualizer ignored (enabled=$enabled): $error',
+      );
     }
   }
 

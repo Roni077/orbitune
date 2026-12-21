@@ -25,7 +25,7 @@ Orbitune is distributed under the **GNU General Public License v3.0 (`GPL-3.0`)*
 | `audio_session` | `^0.2.4` | MIT | Audio focus, call ducking, headset disconnect (`becomingNoisyEventStream`) |
 | `audio_video_progress_bar` | `^2.0.3` | MIT | Interactive seek/buffering bar on Now Playing |
 | `dart_ytmusic_api` | `^1.3.7` | **GPL-3.0** | Unofficial YouTube Music metadata & discovery |
-| `youtube_explode_dart` | `^3.1.0` | BSD-3-Clause | Lazy playback-time stream manifest extraction & multi-client fallback |
+| `youtube_explode_dart` | `path: ./packages/youtube_explode_dart` (`3.1.0`) | BSD-3-Clause (`Copyright 2021 Mattia`) | Vendored Musify fork (`gokadzev/Musify` @ `4730b95`, `v10.8.2`) for lazy stream manifest extraction, `clientRequestHeaders()`, and multi-client fallback |
 | `flutter_riverpod` | `^3.2.1` | MIT | MVVM state management & dependency injection |
 | `riverpod_annotation` | `^4.0.2` | MIT | `@riverpod` provider annotations |
 | `rxdart` | `^0.28.0` | Apache-2.0 | Reactive state/snapshot stream composition |
@@ -54,6 +54,7 @@ Orbitune is distributed under the **GNU General Public License v3.0 (`GPL-3.0`)*
 | `audio_metadata_reader` | `^1.8.1` | MIT | Pure Dart ID3/Vorbis/MP4 tags, cover art, ReplayGain, and embedded lyrics |
 | `crypto` | `^3.0.8` | BSD-3-Clause | SHA-256 hashing for download deduplication |
 | `package_info_plus` | `^10.2.2` | MIT | Version & build metadata on About & Settings screens |
+| `logging` | `^1.3.0` | BSD-3-Clause | Structured diagnostic log forwarding into `AppLogger` |
 | `flutter_lyric` | `^4.1.0` | BSD-3-Clause | Synced & static LRC lyrics canvas renderer |
 | `go_router` | `^18.2.1` | BSD-3-Clause | Declarative `StatefulShellRoute` & deep-link routing |
 

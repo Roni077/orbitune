@@ -4,17 +4,21 @@ import 'dart:math';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:orbitune/core/database/database_helper.dart';
 import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
 import 'package:orbitune/core/network/network_connectivity_service.dart';
 import 'package:orbitune/features/player/data/audio_engine_player.dart';
+import 'package:orbitune/features/player/data/bounded_range_audio_source.dart';
 import 'package:orbitune/features/player/data/dual_audio_playback_engine.dart';
+import 'package:orbitune/features/player/data/queue_persistence_repository.dart';
 import 'package:orbitune/features/player/data/streaming_cache_manager.dart';
 import 'package:orbitune/features/player/data/streaming_source_builder.dart';
 import 'package:orbitune/features/player/domain/playback_state.dart';
 import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/player/domain/track_stream_resolver.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class FakeAudioEnginePlayer implements AudioEnginePlayer {
   final StreamController<EnginePlayerState> _stateController =
@@ -39,7 +43,7 @@ class FakeAudioEnginePlayer implements AudioEnginePlayer {
 
   Duration _position = Duration.zero;
   final Duration _bufferedPosition = Duration.zero;
-  final Duration _duration = const Duration(seconds: 60);
+  Duration _duration = const Duration(seconds: 60);
   bool _playing = false;
   EngineProcessingState _processingState = EngineProcessingState.idle;
   int? _currentIndex;
@@ -59,6 +63,11 @@ class FakeAudioEnginePlayer implements AudioEnginePlayer {
   void emitPosition(Duration pos) {
     _position = pos;
     _positionController.add(pos);
+  }
+
+  void emitDuration(Duration dur) {
+    _duration = dur;
+    _durationController.add(dur);
   }
 
   void emitCompleted() {
@@ -599,7 +608,244 @@ void main() {
 
         expect(reportedFailures, isNotEmpty);
         expect(reportedFailures.first.client, 'androidSdkless');
-        expect(reportedFailures.first.codec, AudioCodec.ogg);
+        expect(reportedFailures.first.codec, isNull);
+      },
+    );
+
+    test(
+      'tries direct AudioSource.uri first and falls back to BoundedRangeAudioSource per video on HTTP 403',
+      () async {
+        final players = <FakeAudioEnginePlayer>[];
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.webm'),
+                codec: AudioCodec.ogg,
+                requiresBoundedRanges: false,
+                mimeType: 'audio/webm',
+                clientName: forceRefresh ? 'android' : 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: AppLogger()),
+          ),
+          logger: AppLogger(),
+          retryDelayBuilder: (_) => const Duration(milliseconds: 5),
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        const trackA = Track(
+          id: 'vid_a',
+          sourceType: TrackSourceType.youtubeMusic,
+          externalId: 'vid_a',
+          title: 'Track A',
+          artist: 'Artist',
+        );
+        const trackB = Track(
+          id: 'vid_b',
+          sourceType: TrackSourceType.youtubeMusic,
+          externalId: 'vid_b',
+          title: 'Track B',
+          artist: 'Artist',
+        );
+
+        await engine.playTrack(trackA);
+        expect(players[0].loadedSources.single, isA<UriAudioSource>());
+        expect(
+          players[0].loadedSources.single,
+          isNot(isA<BoundedRangeAudioSource>()),
+        );
+
+        players[0].emitError(
+          const EnginePlaybackException(
+            code: 2004,
+            message: 'Response code: 403',
+            processingState: EngineProcessingState.buffering,
+          ),
+        );
+        await engine.stateStream
+            .firstWhere((PlaybackStateSnapshot s) => s.isReconnecting)
+            .timeout(const Duration(seconds: 2));
+        await engine.stateStream
+            .firstWhere(
+              (PlaybackStateSnapshot s) =>
+                  !s.isReconnecting && s.status == PlayerStatus.ready,
+            )
+            .timeout(const Duration(seconds: 2));
+
+        expect(players[0].loadedSources.single, isA<BoundedRangeAudioSource>());
+
+        // A different video still tries direct AudioSource.uri first.
+        await engine.playTrack(trackB);
+        expect(players[0].loadedSources.single, isA<UriAudioSource>());
+        expect(
+          players[0].loadedSources.single,
+          isNot(isA<BoundedRangeAudioSource>()),
+        );
+      },
+    );
+
+    test(
+      'blacklists codec only on explicit decoder or format errors',
+      () async {
+        final players = <FakeAudioEnginePlayer>[];
+        final reported = <({String id, String? client, AudioCodec? codec})>[];
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _EnrichingTrackingResolver(
+            onReportFailure:
+                (String id, {String? clientName, AudioCodec? codec}) {
+                  reported.add((id: id, client: clientName, codec: codec));
+                },
+          ),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: AppLogger()),
+          ),
+          logger: AppLogger(),
+          retryDelayBuilder: (_) => const Duration(milliseconds: 5),
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        await engine.playTrack(
+          const Track(
+            id: 'vid_dec',
+            sourceType: TrackSourceType.youtubeMusic,
+            externalId: 'vid_dec',
+            title: 'Decoder Error Song',
+            artist: 'Artist',
+          ),
+        );
+
+        players[0].emitError(
+          const EnginePlaybackException(
+            code: 4003,
+            message: 'Decoder failed',
+            processingState: EngineProcessingState.ready,
+          ),
+        );
+        await engine.stateStream
+            .firstWhere((PlaybackStateSnapshot s) => s.isReconnecting)
+            .timeout(const Duration(seconds: 2));
+        await engine.stateStream
+            .firstWhere(
+              (PlaybackStateSnapshot s) =>
+                  !s.isReconnecting && s.status == PlayerStatus.ready,
+            )
+            .timeout(const Duration(seconds: 2));
+
+        expect(reported, isNotEmpty);
+        expect(reported.first.codec, AudioCodec.ogg);
+      },
+    );
+
+    test(
+      'caps reconnect retry budget deterministically without resetting on mid-stream recovery',
+      () async {
+        final players = <FakeAudioEnginePlayer>[];
+        final observedAttempts = <int>[];
+        final engine = createEngine(createdPlayers: players);
+        addTearDown(engine.dispose);
+
+        final sub = engine.stateStream.listen((PlaybackStateSnapshot s) {
+          if (s.isReconnecting &&
+              s.reconnectAttempt > 0 &&
+              (observedAttempts.isEmpty ||
+                  observedAttempts.last != s.reconnectAttempt)) {
+            observedAttempts.add(s.reconnectAttempt);
+          }
+        });
+        addTearDown(sub.cancel);
+
+        await engine.setQueue(sampleTracks().take(1).toList());
+        for (var i = 1; i <= 3; i++) {
+          players[0].emitPosition(Duration(seconds: i * 10));
+          players[0].emitError(Exception('Drop #$i'));
+          await engine.stateStream
+              .firstWhere((PlaybackStateSnapshot s) => s.isReconnecting)
+              .timeout(const Duration(seconds: 2));
+          await engine.stateStream
+              .firstWhere(
+                (PlaybackStateSnapshot s) =>
+                    !s.isReconnecting && s.status == PlayerStatus.ready,
+              )
+              .timeout(const Duration(seconds: 2));
+        }
+
+        // Fourth error exceeds budget (max 3) and transitions straight to error.
+        players[0].emitError(Exception('Drop #4'));
+        await engine.stateStream
+            .firstWhere(
+              (PlaybackStateSnapshot s) => s.status == PlayerStatus.error,
+            )
+            .timeout(const Duration(seconds: 2));
+
+        expect(observedAttempts, equals(<int>[1, 2, 3]));
+        expect(engine.state.activeFailure, isA<NetworkFailure>());
+      },
+    );
+
+    test(
+      'rebuilds fresh gapless AudioSources on recovery instead of reusing stale entries',
+      () async {
+        final players = <FakeAudioEnginePlayer>[];
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.mp3'),
+                codec: AudioCodec.mp3,
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: AppLogger()),
+          ),
+          logger: AppLogger(),
+          retryDelayBuilder: (_) => const Duration(milliseconds: 5),
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        await engine.setQueue(sampleTracks().take(2).toList(), initialIndex: 0);
+        final initialSecondSource = players[0].loadedSources[1];
+
+        players[0].emitError(Exception('Stream expired'));
+        await engine.stateStream
+            .firstWhere((PlaybackStateSnapshot s) => s.isReconnecting)
+            .timeout(const Duration(seconds: 2));
+        await engine.stateStream
+            .firstWhere(
+              (PlaybackStateSnapshot s) =>
+                  !s.isReconnecting && s.status == PlayerStatus.ready,
+            )
+            .timeout(const Duration(seconds: 2));
+
+        expect(players[0].loadedSources, hasLength(2));
+        expect(
+          identical(players[0].loadedSources[1], initialSecondSource),
+          isFalse,
+        );
       },
     );
 
@@ -883,6 +1129,347 @@ void main() {
           engine.state.queue.map((Track t) => t.id).toList(),
           equals(<String>['t1', 't2', 't5', 't3', 't4']),
         );
+      },
+    );
+
+    test(
+      'logs playback milestones once, unresolved artist warning, and abnormal EOF',
+      () async {
+        final logger = AppLogger();
+        final fakePlayer = FakeAudioEnginePlayer();
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/audio.mp3'),
+                codec: AudioCodec.mp3,
+                clientName: 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: logger),
+            logger: logger,
+          ),
+          logger: logger,
+          retryDelayBuilder: (_) => Duration.zero,
+          playerFactory: (_) => fakePlayer,
+        );
+        addTearDown(engine.dispose);
+
+        const track = Track(
+          id: 'vid_diag',
+          sourceType: TrackSourceType.youtubeMusic,
+          externalId: 'vid_diag',
+          title: 'Diagnostic Song',
+          artist: 'Unknown Artist',
+          durationMs: 321000,
+        );
+
+        await engine.playTrack(track);
+        await Future<void>.delayed(Duration.zero);
+        fakePlayer.emitDuration(const Duration(seconds: 321));
+        fakePlayer.emitPosition(const Duration(seconds: 30));
+        fakePlayer.emitPosition(const Duration(seconds: 35));
+        fakePlayer.emitPosition(const Duration(seconds: 60));
+        fakePlayer.emitPosition(const Duration(seconds: 65));
+        // Trigger abnormal early EOF at 0:56 / 5:21.
+        fakePlayer.emitPosition(const Duration(seconds: 56));
+        await Future<void>.delayed(Duration.zero);
+        fakePlayer.emitCompleted();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        final messages = logger.entries
+            .map((LogEntry e) => e.message)
+            .toList(growable: false);
+        expect(
+          messages.where(
+            (String m) => m.contains('Playback milestone 0s trackId=vid_diag'),
+          ),
+          hasLength(1),
+        );
+        expect(
+          messages.where(
+            (String m) => m.contains('Playback milestone 30s trackId=vid_diag'),
+          ),
+          hasLength(1),
+        );
+        expect(
+          messages.where(
+            (String m) => m.contains('Playback milestone 60s trackId=vid_diag'),
+          ),
+          hasLength(1),
+        );
+        expect(
+          messages.any(
+            (String m) =>
+                m.contains('unresolved artist="Unknown Artist"') &&
+                m.contains('vid_diag'),
+          ),
+          isTrue,
+        );
+        expect(
+          messages.any(
+            (String m) =>
+                m.contains('Abnormal EOF on vid_diag') &&
+                m.contains('posMs=56000') &&
+                m.contains('durMs=321000') &&
+                m.contains('endedEarly=true'),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'normalizes - Topic suffix even without resolved artist and invokes onTrackMetadataBackfilled',
+      () async {
+        final backfilled = <Track>[];
+        final fakePlayer = FakeAudioEnginePlayer();
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/topic.webm'),
+                codec: AudioCodec.ogg,
+                clientName: 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: AppLogger()),
+          ),
+          logger: AppLogger(),
+          onTrackMetadataBackfilled: (Track updated) async {
+            backfilled.add(updated);
+          },
+          playerFactory: (_) => fakePlayer,
+        );
+        addTearDown(engine.dispose);
+
+        await engine.playTrack(
+          const Track(
+            id: 'vid_topic',
+            sourceType: TrackSourceType.youtubeMusic,
+            externalId: 'vid_topic',
+            title: 'Amake Aamar Moto Thaakte Dao',
+            artist: 'Anupam Roy - Topic',
+            durationMs: 321000,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(engine.state.currentTrack?.artist, 'Anupam Roy');
+        expect(engine.state.currentTrack?.codec, AudioCodec.ogg);
+        expect(backfilled, hasLength(1));
+        expect(backfilled.single.artist, 'Anupam Roy');
+        expect(backfilled.single.codec, AudioCodec.ogg);
+      },
+    );
+
+    test(
+      'plays full song 0:00 -> 0:30 -> 0:56 -> 5:21 with 0 reconnects, single play_count qualification, and SQLite backfill',
+      () async {
+        sqfliteFfiInit();
+        final logger = AppLogger();
+        final dbHelper = DatabaseHelper(
+          logger: logger,
+          databaseFactory: databaseFactoryFfiNoIsolate,
+          databasePath: inMemoryDatabasePath,
+        );
+        addTearDown(dbHelper.close);
+        final persistence = QueuePersistenceRepository(
+          databaseHelper: dbHelper,
+          logger: logger,
+        );
+
+        const initialTrack = Track(
+          id: 'vid_full_521',
+          sourceType: TrackSourceType.youtubeMusic,
+          externalId: 'vid_full_521',
+          title: 'Amake Aamar Moto Thaakte Dao',
+          artist: 'Unknown Artist',
+          durationMs: 0,
+          codec: AudioCodec.unknown,
+        );
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        await dbHelper.upsertTrack(initialTrack.toSqliteRow(nowMs: nowMs));
+        final db = await dbHelper.database;
+        await db.insert('playlists', <String, Object?>{
+          'id': 'pl_full_song',
+          'name': 'Full Song Mix',
+          'description': '',
+          'is_smart': 0,
+          'is_favorite': 0,
+          'created_at_ms': nowMs,
+          'updated_at_ms': nowMs,
+        });
+        await db.insert('playlist_tracks', <String, Object?>{
+          'playlist_id': 'pl_full_song',
+          'track_id': 'vid_full_521',
+          'position': 0,
+          'added_at_ms': nowMs,
+        });
+
+        final fakePlayer = FakeAudioEnginePlayer();
+        final pendingDbWrites = <Future<void>>[];
+        var qualificationCalls = 0;
+        var everReconnected = false;
+        var maxReconnectAttempt = 0;
+
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/full_521.webm'),
+                codec: AudioCodec.ogg,
+                requiresBoundedRanges: false,
+                mimeType: 'audio/webm',
+                clientName: 'visionOs',
+                artist: 'Anupam Roy - Topic',
+                durationMs: 321000,
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: logger),
+            logger: logger,
+          ),
+          logger: logger,
+          onTrackPlayRecorded:
+              (
+                Track track, {
+                required int durationPlayedMs,
+                required bool completed,
+              }) async {
+                if (!completed) {
+                  await persistence.recordTrackPlay(
+                    track,
+                    durationPlayedMs: durationPlayedMs,
+                    completed: false,
+                  );
+                }
+              },
+          onTrackPlayQualified:
+              (
+                Track track, {
+                required int durationPlayedMs,
+                required bool completed,
+              }) {
+                qualificationCalls++;
+                final future = persistence.markTrackPlayQualified(
+                  track,
+                  durationPlayedMs: durationPlayedMs,
+                  completed: completed,
+                );
+                pendingDbWrites.add(future);
+                return future;
+              },
+          onTrackMetadataBackfilled: (Track updated) {
+            final future = persistence.updateTrackMetadata(updated);
+            pendingDbWrites.add(future);
+            return future;
+          },
+          playerFactory: (_) => fakePlayer,
+        );
+        addTearDown(engine.dispose);
+
+        final stateSub = engine.stateStream.listen((PlaybackStateSnapshot s) {
+          if (s.isReconnecting) {
+            everReconnected = true;
+          }
+          if (s.reconnectAttempt > maxReconnectAttempt) {
+            maxReconnectAttempt = s.reconnectAttempt;
+          }
+        });
+        addTearDown(stateSub.cancel);
+
+        await engine.playTrack(initialTrack);
+        await Future<void>.delayed(Duration.zero);
+
+        fakePlayer.emitDuration(const Duration(seconds: 321));
+        await Future<void>.delayed(Duration.zero);
+        fakePlayer.emitPosition(const Duration(seconds: 30));
+        await Future<void>.delayed(Duration.zero);
+        fakePlayer.emitPosition(const Duration(seconds: 56));
+        await Future<void>.delayed(Duration.zero);
+        fakePlayer.emitPosition(const Duration(seconds: 60));
+        await Future<void>.delayed(Duration.zero);
+        fakePlayer.emitPosition(const Duration(seconds: 321));
+        await Future<void>.delayed(Duration.zero);
+        fakePlayer.emitCompleted();
+
+        await engine.stateStream
+            .firstWhere(
+              (PlaybackStateSnapshot s) => s.status == PlayerStatus.completed,
+            )
+            .timeout(const Duration(seconds: 2));
+        await Future.wait(pendingDbWrites);
+
+        expect(everReconnected, isFalse);
+        expect(maxReconnectAttempt, 0);
+        expect(engine.state.status, PlayerStatus.completed);
+        expect(engine.state.playing, isFalse);
+        expect(engine.state.currentTrack?.artist, 'Anupam Roy');
+        expect(engine.state.currentTrack?.durationMs, 321000);
+        expect(engine.state.currentTrack?.codec, AudioCodec.ogg);
+        expect(qualificationCalls, 1);
+
+        final trackRows = await db.query(
+          'tracks',
+          where: 'id = ?',
+          whereArgs: <Object?>['vid_full_521'],
+        );
+        expect(trackRows, hasLength(1));
+        expect(trackRows.single['artist'], 'Anupam Roy');
+        expect(trackRows.single['duration_ms'], 321000);
+        expect(trackRows.single['codec'], 'ogg');
+        expect(trackRows.single['play_count'], 1);
+
+        final historyRows = await db.query(
+          'playback_history',
+          where: 'track_id = ?',
+          whereArgs: <Object?>['vid_full_521'],
+        );
+        expect(historyRows, hasLength(1));
+
+        final playlistRows = await db.query(
+          'playlist_tracks',
+          where: 'playlist_id = ?',
+          whereArgs: <Object?>['pl_full_song'],
+        );
+        expect(playlistRows, hasLength(1));
+
+        final messages = logger.entries
+            .map((LogEntry e) => e.message)
+            .toList(growable: false);
+        for (final milestone in const <String>[
+          '0s',
+          '30s',
+          '60s',
+          'completed',
+        ]) {
+          expect(
+            messages.where(
+              (String m) =>
+                  m.contains(
+                    'Playback milestone $milestone trackId=vid_full_521',
+                  ) &&
+                  m.contains('transport=directUri'),
+            ),
+            hasLength(1),
+            reason: 'Expected milestone $milestone logged once with directUri',
+          );
+        }
       },
     );
   });

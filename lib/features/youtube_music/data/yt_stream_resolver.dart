@@ -111,6 +111,8 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     OrbituneYoutubeHttpClient? httpClient,
     this._sessionBridge,
     this.verifyReachability = false,
+    this._logger,
+    this._videoMetadataFetcher,
   }) {
     final resolvedHttpClient =
         httpClient ?? (explode == null ? OrbituneYoutubeHttpClient() : null);
@@ -121,6 +123,12 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
   late final YoutubeExplode _explode;
   late final OrbituneYoutubeHttpClient? _directHttpClient;
   final YouTubeSessionBridge? _sessionBridge;
+  final AppLogger? _logger;
+  final Future<({String? artist, int? durationMs})> Function(String videoId)?
+  _videoMetadataFetcher;
+  static const int _maxVideoMetadataCacheEntries = 200;
+  final Map<String, ({String? artist, int? durationMs})> _videoMetadataCache =
+      <String, ({String? artist, int? durationMs})>{};
 
   /// Whether to run a blocking pre-flight `Range: bytes=0-1023` reachability
   /// probe on direct InnerTube candidates before returning them.
@@ -136,7 +144,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     required YoutubeApiClient client,
     required bool requireWatchPage,
   }) async {
-    final clientHeaders = _headersForClient(client);
+    final clientHeaders = YtStreamResolver.headersForClient(client);
     Object? manifestError;
     StackTrace? manifestStack;
 
@@ -149,6 +157,11 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       if (directCandidates.isNotEmpty) {
         return directCandidates;
       }
+      _logger?.debug(
+        'YtStreamResolver',
+        'Direct InnerTube returned 0 candidates for $videoId; '
+            'falling back to youtube_explode_dart (requireWatchPage=$requireWatchPage).',
+      );
     }
 
     try {
@@ -160,14 +173,42 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
           )
           .timeout(AppConstants.streamRequestTimeout);
 
-      final candidates = _candidatesFromManifest(
+      final rawCandidates = _candidatesFromManifest(
         manifest,
         clientHeaders: clientHeaders,
+      );
+      final candidates = rawCandidates.isEmpty
+          ? rawCandidates
+          : await () async {
+              final meta = await _lookupVideoMetadata(videoId);
+              if (meta.artist == null && meta.durationMs == null) {
+                return rawCandidates;
+              }
+              return _candidatesFromManifest(
+                manifest,
+                clientHeaders: clientHeaders,
+                artist: meta.artist,
+                durationMs: meta.durationMs,
+              );
+            }();
+      _logger?.debug(
+        'YtStreamResolver',
+        'Manifest extracted for $videoId: '
+            'audioOnly=${manifest.audioOnly.length} '
+            'hls=${manifest.hls.length} '
+            'muxed=${manifest.muxed.length} '
+            'candidates=${candidates.length}',
       );
       if (candidates.isNotEmpty) {
         return candidates;
       }
     } catch (error, stack) {
+      _logger?.warning(
+        'YtStreamResolver',
+        'youtube_explode_dart manifest failed for $videoId: $error',
+        error: error,
+        stackTrace: stack,
+      );
       manifestError = error;
       manifestStack = stack;
     }
@@ -178,9 +219,62 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     return const <YtAudioCandidate>[];
   }
 
+  Future<({String? artist, int? durationMs})> _lookupVideoMetadata(
+    String videoId,
+  ) async {
+    final cached = _videoMetadataCache[videoId];
+    if (cached != null) {
+      return cached;
+    }
+    try {
+      final fetcher = _videoMetadataFetcher;
+      final ({String? artist, int? durationMs}) raw;
+      if (fetcher != null) {
+        raw = await fetcher(videoId).timeout(const Duration(seconds: 5));
+      } else {
+        final video = await _explode.videos
+            .get(videoId)
+            .timeout(const Duration(seconds: 5));
+        raw = (
+          artist: video.author,
+          durationMs: video.duration?.inMilliseconds,
+        );
+      }
+      final normalizedArtist = Track.normalizeArtistName(raw.artist ?? '');
+      final durationMs = raw.durationMs;
+      final result = (
+        artist: normalizedArtist.isNotEmpty ? normalizedArtist : null,
+        durationMs: (durationMs != null && durationMs > 0) ? durationMs : null,
+      );
+      if (result.artist != null || result.durationMs != null) {
+        if (_videoMetadataCache.length >= _maxVideoMetadataCacheEntries) {
+          _videoMetadataCache.remove(_videoMetadataCache.keys.first);
+        }
+        _videoMetadataCache[videoId] = result;
+      }
+      _logger?.debug(
+        'YtStreamResolver',
+        'Manifest metadata lookup for $videoId: '
+            'hasAuthor=${result.artist != null} '
+            'durationMs=${result.durationMs ?? 0}',
+      );
+      return result;
+    } catch (error, stack) {
+      _logger?.warning(
+        'YtStreamResolver',
+        'Manifest metadata lookup failed for $videoId: $error',
+        error: error,
+        stackTrace: stack,
+      );
+      return (artist: null, durationMs: null);
+    }
+  }
+
   List<YtAudioCandidate> _candidatesFromManifest(
     StreamManifest manifest, {
     required Map<String, String> clientHeaders,
+    String? artist,
+    int? durationMs,
   }) {
     final candidates = <YtAudioCandidate>[];
     for (final AudioOnlyStreamInfo info in manifest.audioOnly) {
@@ -200,6 +294,8 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
           headers: clientHeaders,
           contentLength: totalBytes > 0 ? totalBytes : null,
           mimeType: _mimeTypeForCodec(codec, info.container.name),
+          artist: artist,
+          durationMs: durationMs,
         ),
       );
     }
@@ -214,6 +310,8 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
             bitrateKbps: bitrateKbps,
             isHls: true,
             headers: clientHeaders,
+            artist: artist,
+            durationMs: durationMs,
           ),
         );
       }
@@ -237,6 +335,8 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
             headers: clientHeaders,
             contentLength: totalBytes > 0 ? totalBytes : null,
             mimeType: _mimeTypeForCodec(codec, muxed.container.name),
+            artist: artist,
+            durationMs: durationMs,
           ),
         );
       }
@@ -249,6 +349,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     OrbituneYoutubeHttpClient httpClient,
   ) async {
     if (_cachedVisitorData != null && _cachedVisitorData!.isNotEmpty) {
+      _logger?.debug('YtStreamResolver', 'visitorData hit from memory cache.');
       return _cachedVisitorData;
     }
 
@@ -258,6 +359,10 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       final fromBridge = session?.visitorData?.trim();
       if (fromBridge != null && fromBridge.isNotEmpty) {
         _cachedVisitorData = fromBridge;
+        _logger?.debug(
+          'YtStreamResolver',
+          'visitorData acquired from WebView bridge (len=${fromBridge.length}).',
+        );
         return fromBridge;
       }
     }
@@ -281,11 +386,24 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         final value = decoded[0]?[2]?[0]?[0]?[13]?.toString().trim();
         if (value != null && value.isNotEmpty) {
           _cachedVisitorData = value;
+          _logger?.debug(
+            'YtStreamResolver',
+            'visitorData acquired from sw.js_data (len=${value.length}).',
+          );
           return value;
         }
       }
-    } catch (_) {
-      // Ignore visitorData fetch failures and continue without it.
+      _logger?.debug(
+        'YtStreamResolver',
+        'sw.js_data parsed without visitorData value.',
+      );
+    } catch (error, stack) {
+      _logger?.warning(
+        'YtStreamResolver',
+        'Failed to fetch visitorData from sw.js_data: $error',
+        error: error,
+        stackTrace: stack,
+      );
     }
     return null;
   }
@@ -316,28 +434,26 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       final ctx = unrestricted.payload['context'];
       String? clientName;
       String? clientVersion;
-      String? userAgent;
       if (ctx is Map) {
         final innerClient = ctx['client'];
         if (innerClient is Map) {
           clientName = innerClient['clientName']?.toString();
           clientVersion = innerClient['clientVersion']?.toString();
-          userAgent = innerClient['userAgent']?.toString();
         }
       }
 
-      final requestHeaders = <String, String>{
-        if (userAgent != null && userAgent.trim().isNotEmpty)
-          'User-Agent': userAgent.trim(),
-        'X-Youtube-Client-Name': ?clientName,
-        'X-Youtube-Client-Version': ?clientVersion,
-        if (visitorData != null && visitorData.isNotEmpty)
-          'X-Goog-Visitor-Id': visitorData,
-        'Origin': 'https://www.youtube.com',
-        'Content-Type': 'application/json',
-        for (final entry in unrestricted.headers.entries)
-          entry.key: entry.value.toString(),
-      };
+      final clientId = YtStreamResolver.innerTubeClientIdFor(clientName);
+      final requestHeaders = YtStreamResolver.buildInnerTubeRequestHeaders(
+        client: unrestricted,
+        visitorData: visitorData,
+      );
+
+      _logger?.debug(
+        'YtStreamResolver',
+        'Direct InnerTube POST videoId=$videoId client=$clientName '
+            'clientId=${clientId ?? "<omitted>"} '
+            'version=$clientVersion hasVisitorData=${visitorData != null && visitorData.isNotEmpty}',
+      );
 
       final responseText = await httpClient
           .postString(unrestricted.apiUrl, body: body, headers: requestHeaders)
@@ -345,15 +461,39 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
 
       final decoded = jsonDecode(responseText);
       if (decoded is! Map) {
+        _logger?.warning(
+          'YtStreamResolver',
+          'Direct InnerTube returned non-Map JSON for $videoId ($clientName).',
+        );
         return const <YtAudioCandidate>[];
+      }
+
+      final playability = decoded['playabilityStatus'];
+      if (playability is Map) {
+        final status = playability['status']?.toString() ?? 'unknown';
+        final reason = playability['reason']?.toString();
+        if (status != 'OK') {
+          _logger?.warning(
+            'YtStreamResolver',
+            'InnerTube playabilityStatus=$status for $videoId ($clientName) '
+                'reason=${reason ?? "<none>"}',
+          );
+        } else {
+          _logger?.debug(
+            'YtStreamResolver',
+            'InnerTube playabilityStatus=OK for $videoId ($clientName).',
+          );
+        }
       }
 
       String? videoArtist;
       int? videoDurationMs;
       final videoDetails = decoded['videoDetails'];
       if (videoDetails is Map) {
-        final author = videoDetails['author']?.toString().trim();
-        if (author != null && author.isNotEmpty) {
+        final author = Track.normalizeArtistName(
+          videoDetails['author']?.toString() ?? '',
+        );
+        if (author.isNotEmpty) {
           videoArtist = author;
         }
         final lengthSec = int.tryParse(
@@ -363,9 +503,20 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
           videoDurationMs = lengthSec * 1000;
         }
       }
+      _logger?.debug(
+        'YtStreamResolver',
+        'InnerTube videoDetails for $videoId ($clientName): '
+            'hasAuthor=${videoArtist != null} '
+            'author="${videoArtist ?? ""}" '
+            'durationMs=${videoDurationMs ?? 0}',
+      );
 
       final streamingData = decoded['streamingData'];
       if (streamingData is! Map) {
+        _logger?.warning(
+          'YtStreamResolver',
+          'Direct InnerTube missing streamingData for $videoId ($clientName).',
+        );
         return const <YtAudioCandidate>[];
       }
 
@@ -409,6 +560,12 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       }
 
       if (candidates.isNotEmpty) {
+        _logger?.debug(
+          'YtStreamResolver',
+          'InnerTube adaptive audio candidates=${candidates.length} '
+              'for $videoId ($clientName) '
+              'verifyReachability=$verifyReachability',
+        );
         if (!verifyReachability) {
           return candidates;
         }
@@ -416,6 +573,11 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
           httpClient,
           candidates,
           clientHeaders,
+        );
+        _logger?.debug(
+          'YtStreamResolver',
+          'InnerTube adaptive reachability verified=${verified.length}/'
+              '${candidates.length} for $videoId ($clientName)',
         );
         if (verified.isNotEmpty) {
           return verified;
@@ -428,6 +590,11 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         final uri = Uri.tryParse(hlsUrl);
         if (uri != null &&
             StreamingFormatDetector.isSupportedRemoteScheme(uri.scheme)) {
+          _logger?.debug(
+            'YtStreamResolver',
+            'InnerTube returned hlsManifestUrl for $videoId ($clientName): '
+                '${AppLogger.sanitizeUrlForLog(uri)}',
+          );
           return <YtAudioCandidate>[
             YtAudioCandidate(
               uri: uri,
@@ -480,14 +647,39 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       }
 
       if (candidates.isNotEmpty) {
+        _logger?.debug(
+          'YtStreamResolver',
+          'InnerTube muxed format candidates=${candidates.length} for '
+              '$videoId ($clientName) verifyReachability=$verifyReachability',
+        );
         if (!verifyReachability) {
           return candidates;
         }
-        return _filterRangeReachable(httpClient, candidates, clientHeaders);
+        final verified = await _filterRangeReachable(
+          httpClient,
+          candidates,
+          clientHeaders,
+        );
+        _logger?.debug(
+          'YtStreamResolver',
+          'InnerTube muxed reachability verified=${verified.length}/'
+              '${candidates.length} for $videoId ($clientName)',
+        );
+        return verified;
       }
 
+      _logger?.debug(
+        'YtStreamResolver',
+        'Direct InnerTube returned 0 playable URLs for $videoId ($clientName).',
+      );
       return const <YtAudioCandidate>[];
-    } catch (_) {
+    } catch (error, stack) {
+      _logger?.warning(
+        'YtStreamResolver',
+        'Direct InnerTube extraction failed for $videoId: $error',
+        error: error,
+        stackTrace: stack,
+      );
       return const <YtAudioCandidate>[];
     }
   }
@@ -505,6 +697,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
             b.bitrateKbps.compareTo(a.bitrateKbps),
       );
     final probeTarget = sorted.first;
+    final stopwatch = Stopwatch()..start();
     try {
       final request = http.Request('GET', probeTarget.uri)
         ..headers.addAll(headers)
@@ -514,37 +707,31 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
           .send(request)
           .timeout(const Duration(seconds: 5));
       await response.stream.drain<void>();
+      stopwatch.stop();
+      final contentRange = response.headers[HttpHeaders.contentRangeHeader];
+      _logger?.debug(
+        'YtStreamResolver',
+        'Range probe status=${response.statusCode} '
+            'contentRange=${contentRange ?? "<none>"} '
+            'elapsedMs=${stopwatch.elapsedMilliseconds} '
+            'url=${AppLogger.sanitizeUrlForLog(probeTarget.uri)}',
+      );
       if (response.statusCode == HttpStatus.ok ||
           response.statusCode == HttpStatus.partialContent) {
         return candidates;
       }
       return const <YtAudioCandidate>[];
-    } catch (_) {
+    } catch (error, stack) {
+      stopwatch.stop();
+      _logger?.warning(
+        'YtStreamResolver',
+        'Range probe failed after ${stopwatch.elapsedMilliseconds}ms for '
+            '${AppLogger.sanitizeUrlForLog(probeTarget.uri)}: $error',
+        error: error,
+        stackTrace: stack,
+      );
       return const <YtAudioCandidate>[];
     }
-  }
-
-  Map<String, String> _headersForClient(YoutubeApiClient client) {
-    final ctx = client.payload['context'];
-    String? ua;
-    if (ctx is Map) {
-      final innerClient = ctx['client'];
-      if (innerClient is Map) {
-        final rawUa = innerClient['userAgent'];
-        if (rawUa is String && rawUa.trim().isNotEmpty) {
-          ua = rawUa.trim();
-        }
-      }
-    }
-    final headers = <String, String>{
-      'User-Agent':
-          ua ??
-          YoutubeHttpClient.defaultHeaders['user-agent'] ??
-          'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36',
-      for (final entry in client.headers.entries)
-        entry.key: entry.value.toString(),
-    };
-    return headers;
   }
 
   @override
@@ -608,8 +795,8 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
 typedef YtClientProfile = ({String name, YoutubeApiClient client});
 
 /// Lazily resolves playable audio streams at play/queue time using
-/// unrestricted multi-client fallbacks (`visionOs -> android -> tv -> ios ->
-/// mweb -> mediaConnect -> androidVr -> androidSdkless` + Android WebView
+/// unrestricted multi-client fallbacks (`visionOs -> android -> tv ->
+/// webEmbedded -> tvDowngraded -> ios -> mweb -> mediaConnect` + Android WebView
 /// fallback), failed-client/codec rotation across retries, exponential backoff,
 /// request deduplication, URL expiry caching, and exhaustive error mapping.
 final class YtStreamResolver {
@@ -626,84 +813,119 @@ final class YtStreamResolver {
        _profiles =
            clientProfiles ??
            <YtClientProfile>[
-             (name: 'visionOs', client: unrestrictedClient(_visionOsClient)),
-             (name: 'android', client: unrestrictedClient(_androidClient)),
+             (
+               name: 'visionOs',
+               client: unrestrictedClient(YoutubeApiClient.visionOs),
+             ),
+             (
+               name: 'android',
+               client: unrestrictedClient(YoutubeApiClient.android),
+             ),
              (name: 'tv', client: unrestrictedClient(YoutubeApiClient.tv)),
+             (
+               name: 'webEmbedded',
+               client: unrestrictedClient(YoutubeApiClient.webEmbedded),
+             ),
+             (
+               name: 'tvDowngraded',
+               client: unrestrictedClient(YoutubeApiClient.tvDowngraded),
+             ),
              (name: 'ios', client: unrestrictedClient(YoutubeApiClient.ios)),
              (name: 'mweb', client: unrestrictedClient(YoutubeApiClient.mweb)),
              (
                name: 'mediaConnect',
                client: unrestrictedClient(YoutubeApiClient.mediaConnect),
              ),
-             (name: 'androidVr', client: unrestrictedClient(_androidVrClient)),
-             (
-               name: 'androidSdkless',
-               client: unrestrictedClient(YoutubeApiClient.androidSdkless),
-             ),
            ];
 
-  /// 2026 primary tokenless `VISIONOS` 1.02 profile (`RealityDevice17,1`).
-  static const YoutubeApiClient _visionOsClient = YoutubeApiClient(
-    <String, dynamic>{
-      'context': <String, dynamic>{
-        'client': <String, dynamic>{
-          'clientName': 'VISIONOS',
-          'clientVersion': '1.02',
-          'deviceMake': 'Apple',
-          'deviceModel': 'RealityDevice17,1',
-          'userAgent':
-              'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) '
-              'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 '
-              'Safari/605.1.15',
-          'osName': 'visionOS',
-          'osVersion': '26.5.23O471',
-          'hl': 'en',
-          'timeZone': 'UTC',
-          'utcOffsetMinutes': 0,
-        },
-      },
-    },
-    'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-  );
+  /// Numeric InnerTube `X-Youtube-Client-Name` header IDs.
+  static const Map<String, String> innerTubeClientIds = <String, String>{
+    'WEB': '1',
+    'MWEB': '2',
+    'ANDROID': '3',
+    'IOS': '5',
+    'TVHTML5': '7',
+    'WEB_EMBEDDED_PLAYER': '56',
+    'MEDIA_CONNECT_FRONTEND': '86',
+    'VISIONOS': '101',
+  };
 
-  /// Updated 2026 `ANDROID` 21.26.364 profile.
-  static const YoutubeApiClient
-  _androidClient = YoutubeApiClient(<String, dynamic>{
-    'context': <String, dynamic>{
-      'client': <String, dynamic>{
-        'clientName': 'ANDROID',
-        'clientVersion': '21.26.364',
-        'androidSdkVersion': 30,
-        'userAgent':
-            'com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip',
-        'hl': 'en',
-        'timeZone': 'UTC',
-        'utcOffsetMinutes': 0,
-      },
-    },
-  }, 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false');
+  /// Minimum number of distinct failed InnerTube profiles before preferring
+  /// the headless WebView session bridge ahead of remaining clients on
+  /// `forceRefresh`.
+  static const int _bridgeShortcutMinFailedClients = 2;
 
-  /// Legacy `ANDROID_VR` 1.66.20 profile retained as fallback.
-  static const YoutubeApiClient
-  _androidVrClient = YoutubeApiClient(<String, dynamic>{
-    'context': <String, dynamic>{
-      'client': <String, dynamic>{
-        'clientName': 'ANDROID_VR',
-        'clientVersion': '1.66.20',
-        'deviceMake': 'Oculus',
-        'deviceModel': 'Quest 3',
-        'osVersion': '12L',
-        'osName': 'Android',
-        'androidSdkVersion': 32,
-        'userAgent':
-            'com.google.android.apps.youtube.vr.oculus/1.66.20 '
-            '(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-        'hl': 'en',
-        'timeZone': 'UTC',
-        'utcOffsetMinutes': 0,
-      },
-    },
-  }, 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false');
+  /// Returns the numeric InnerTube client ID for [clientName], or `null` when
+  /// unknown so callers omit invalid string headers.
+  static String? innerTubeClientIdFor(String? clientName) {
+    if (clientName == null) return null;
+    return innerTubeClientIds[clientName.trim().toUpperCase()];
+  }
+
+  /// Builds HTTP headers for a direct InnerTube `/player` POST request.
+  ///
+  /// Maps `context.client.clientName` to its numeric `X-Youtube-Client-Name`
+  /// ID via [innerTubeClientIdFor] (omitting unknown IDs) and omits
+  /// `User-Agent` when [client] does not declare one.
+  static Map<String, String> buildInnerTubeRequestHeaders({
+    required YoutubeApiClient client,
+    String? visitorData,
+  }) {
+    final ctx = client.payload['context'];
+    String? clientName;
+    String? clientVersion;
+    String? userAgent;
+    if (ctx is Map) {
+      final innerClient = ctx['client'];
+      if (innerClient is Map) {
+        clientName = innerClient['clientName']?.toString();
+        clientVersion = innerClient['clientVersion']?.toString();
+        userAgent = innerClient['userAgent']?.toString();
+      }
+    }
+    final clientId = innerTubeClientIdFor(clientName);
+    return <String, String>{
+      if (userAgent != null && userAgent.trim().isNotEmpty)
+        'User-Agent': userAgent.trim(),
+      'X-Youtube-Client-Name': ?clientId,
+      'X-Youtube-Client-Version': ?clientVersion,
+      if (visitorData != null && visitorData.isNotEmpty)
+        'X-Goog-Visitor-Id': visitorData,
+      'Origin': 'https://www.youtube.com',
+      'Content-Type': 'application/json',
+      for (final entry in client.headers.entries)
+        entry.key: entry.value.toString(),
+    };
+  }
+
+  /// Builds HTTP headers that must accompany requests to a stream URL minted
+  /// by [client].
+  ///
+  /// Omits `User-Agent` when [client] does not declare one so requests never
+  /// fall back to a mismatched desktop Chrome user agent.
+  static Map<String, String> headersForClient(YoutubeApiClient client) {
+    final ctx = client.payload['context'];
+    String? ua;
+    if (ctx is Map) {
+      final innerClient = ctx['client'];
+      if (innerClient is Map) {
+        final rawUa = innerClient['userAgent'];
+        if (rawUa is String && rawUa.trim().isNotEmpty) {
+          ua = rawUa.trim();
+        }
+      }
+    }
+    return <String, String>{
+      'User-Agent': ?ua,
+      for (final entry in client.headers.entries)
+        entry.key: entry.value.toString(),
+    };
+  }
+
+  /// Ordered names of configured InnerTube client profiles.
+  List<String> get clientProfileNames => _profiles
+      .map((YtClientProfile profile) => profile.name)
+      .toList(growable: false);
 
   /// Clones [base] with `contentCheckOk: true`, `racyCheckOk: true`,
   /// `context.user.lockedSafetyMode: false`, and optional [visitorData] /
@@ -776,16 +998,26 @@ final class YtStreamResolver {
           .putIfAbsent(trimmedId, () => <AudioCodec>{})
           .add(codec);
     }
+    _logger.debug(
+      'YtStreamResolver',
+      'Recorded stream failure videoId=$trimmedId '
+          'client=${clientName ?? "<none>"} codec=${codec?.name ?? "<none>"}',
+    );
     invalidate(trimmedId);
   }
 
   /// Resolves a playable audio stream for [videoId] honoring [quality].
   ///
   /// Set [forceRefresh] to bypass any cached stream URL (e.g., after HTTP 403).
+  /// Set [preserveCodec] with [preferredMimeType] and/or [preferredCodec] for
+  /// safe mid-stream refreshes so incompatible containers are never spliced.
   Future<Result<YtmPlayableStream>> resolvePlayableStream(
     String videoId, {
     required AudioQualityPreference quality,
     bool forceRefresh = false,
+    String? preferredMimeType,
+    AudioCodec? preferredCodec,
+    bool preserveCodec = false,
   }) async {
     final trimmedId = videoId.trim();
     if (trimmedId.isEmpty) {
@@ -794,7 +1026,17 @@ final class YtStreamResolver {
       );
     }
 
-    final cacheKey = '${trimmedId}_${quality.name}';
+    final normalizedPreferredMime = _normalizeMimeType(preferredMimeType);
+    final effectivePreferredCodec = preferredCodec == AudioCodec.unknown
+        ? null
+        : preferredCodec;
+    final enforceFormat =
+        preserveCodec &&
+        (normalizedPreferredMime != null || effectivePreferredCodec != null);
+    final cacheKey = enforceFormat
+        ? '${trimmedId}_${quality.name}_preserve_'
+              '${normalizedPreferredMime ?? effectivePreferredCodec!.name}'
+        : '${trimmedId}_${quality.name}';
     if (forceRefresh) {
       _streamCache.remove(cacheKey);
     } else {
@@ -804,7 +1046,14 @@ final class YtStreamResolver {
           !cached.isExpiredAt(
             nowMs,
             safetyMargin: AppConstants.streamUrlSafetyMargin,
-          )) {
+          ) &&
+          (!enforceFormat ||
+              _matchesPreservedFormat(
+                mimeType: cached.mimeType,
+                codec: cached.codec,
+                preferredMime: normalizedPreferredMime,
+                preferredCodec: effectivePreferredCodec,
+              ))) {
         return Result.success(cached);
       }
     }
@@ -819,6 +1068,9 @@ final class YtStreamResolver {
       cacheKey: cacheKey,
       quality: quality,
       preferBridge: forceRefresh,
+      enforceFormat: enforceFormat,
+      preferredMime: normalizedPreferredMime,
+      preferredCodec: effectivePreferredCodec,
     );
     _inFlight[cacheKey] = future;
     try {
@@ -844,21 +1096,70 @@ final class YtStreamResolver {
     required String cacheKey,
     required AudioQualityPreference quality,
     required bool preferBridge,
+    required bool enforceFormat,
+    required String? preferredMime,
+    required AudioCodec? preferredCodec,
   }) async {
     AppFailure? lastFailure;
     final failedClients = _failedClientsByVideo[trimmedId] ?? const <String>{};
     final failedCodecs =
         _failedCodecsByVideo[trimmedId] ?? const <AudioCodec>{};
+    final failedInnerTubeCount = _profiles
+        .where(
+          (YtClientProfile profile) => failedClients.contains(profile.name),
+        )
+        .length;
 
-    // On mid-stream 403 / reconnect after InnerTube failures, try WebView
-    // BotGuard session capture first if available.
+    _logger.info(
+      'YtStreamResolver',
+      'Resolving videoId=$trimmedId quality=${quality.name} '
+          'preferBridge=$preferBridge '
+          'preserveCodec=$enforceFormat '
+          'preferredMime=${preferredMime ?? "<none>"} '
+          'preferredCodec=${preferredCodec?.name ?? "<none>"} '
+          'failedInnerTubeCount=$failedInnerTubeCount '
+          'failedClients=${failedClients.toList()} '
+          'failedCodecs=${failedCodecs.map((AudioCodec c) => c.name).toList()}',
+    );
+
+    // On mid-stream 403 / reconnect after multiple InnerTube failures, try
+    // WebView BotGuard session capture ahead of remaining clients.
     if (preferBridge &&
-        failedClients.isNotEmpty &&
+        failedInnerTubeCount >= _bridgeShortcutMinFailedClients &&
         !failedClients.contains('webViewEmbed')) {
+      _logger.debug(
+        'YtStreamResolver',
+        'Trying webViewEmbed shortcut for $trimmedId after '
+            '$failedInnerTubeCount failed InnerTube clients=$failedClients',
+      );
       final bridgeStream = await _tryResolveViaBridge(trimmedId);
       if (bridgeStream != null) {
-        _streamCache[cacheKey] = bridgeStream;
-        return Result.success(bridgeStream);
+        if (!enforceFormat ||
+            _matchesPreservedFormat(
+              mimeType: bridgeStream.mimeType,
+              codec: bridgeStream.codec,
+              preferredMime: preferredMime,
+              preferredCodec: preferredCodec,
+            )) {
+          _streamCache[cacheKey] = bridgeStream;
+          _logger.info(
+            'YtStreamResolver',
+            'Resolved $trimmedId via webViewEmbed shortcut '
+                'codec=${bridgeStream.codec.name} '
+                'mime=${bridgeStream.mimeType ?? "<none>"} '
+                'clen=${bridgeStream.contentLength ?? 0} '
+                'url=${AppLogger.sanitizeUrlForLog(bridgeStream.uri)}',
+          );
+          return Result.success(bridgeStream);
+        }
+        _logger.warning(
+          'YtStreamResolver',
+          'Skipping incompatible webViewEmbed shortcut for $trimmedId: '
+              'got mime=${bridgeStream.mimeType ?? "<none>"} '
+              'codec=${bridgeStream.codec.name}, '
+              'expected mime=${preferredMime ?? "<any>"} '
+              'codec=${preferredCodec?.name ?? "<any>"}',
+        );
       }
     }
 
@@ -870,18 +1171,36 @@ final class YtStreamResolver {
     ];
 
     for (final profile in orderedProfiles) {
-      final requireWatchPage = profile.name == 'tv' || profile.name == 'safari';
+      final requireWatchPage =
+          profile.name == 'tv' ||
+          profile.name == 'tvDowngraded' ||
+          profile.name == 'safari';
       final attemptResult = await _resolveWithRetries(
         trimmedId,
         profile: profile,
         requireWatchPage: requireWatchPage,
         quality: quality,
         avoidCodecs: failedCodecs,
+        enforceFormat: enforceFormat,
+        preferredMime: preferredMime,
+        preferredCodec: preferredCodec,
       );
 
       switch (attemptResult) {
         case Success<YtmPlayableStream>(:final value):
           _streamCache[cacheKey] = value;
+          _logger.info(
+            'YtStreamResolver',
+            'Resolved $trimmedId client=${value.clientName} '
+                'codec=${value.codec.name} '
+                'bitrateKbps=${value.bitrateKbps} '
+                'mime=${value.mimeType ?? "<none>"} '
+                'clen=${value.contentLength ?? 0} '
+                'isHls=${value.isHls} '
+                'hasArtist=${value.artist != null && value.artist!.isNotEmpty} '
+                'durationMs=${value.durationMs ?? 0} '
+                'url=${AppLogger.sanitizeUrlForLog(value.uri)}',
+          );
           return Result.success(value);
         case FailureResult<YtmPlayableStream>(:final failure):
           lastFailure = failure;
@@ -894,10 +1213,39 @@ final class YtStreamResolver {
 
     final fallbackBridge = await _tryResolveViaBridge(trimmedId);
     if (fallbackBridge != null) {
-      _streamCache[cacheKey] = fallbackBridge;
-      return Result.success(fallbackBridge);
+      if (!enforceFormat ||
+          _matchesPreservedFormat(
+            mimeType: fallbackBridge.mimeType,
+            codec: fallbackBridge.codec,
+            preferredMime: preferredMime,
+            preferredCodec: preferredCodec,
+          )) {
+        _streamCache[cacheKey] = fallbackBridge;
+        _logger.info(
+          'YtStreamResolver',
+          'Resolved $trimmedId via fallback webViewEmbed '
+              'codec=${fallbackBridge.codec.name} '
+              'mime=${fallbackBridge.mimeType ?? "<none>"} '
+              'clen=${fallbackBridge.contentLength ?? 0} '
+              'url=${AppLogger.sanitizeUrlForLog(fallbackBridge.uri)}',
+        );
+        return Result.success(fallbackBridge);
+      }
+      _logger.warning(
+        'YtStreamResolver',
+        'Skipping incompatible fallback webViewEmbed for $trimmedId: '
+            'got mime=${fallbackBridge.mimeType ?? "<none>"} '
+            'codec=${fallbackBridge.codec.name}, '
+            'expected mime=${preferredMime ?? "<any>"} '
+            'codec=${preferredCodec?.name ?? "<any>"}',
+      );
     }
 
+    _logger.warning(
+      'YtStreamResolver',
+      'All stream clients failed for $trimmedId: '
+          '${lastFailure?.message ?? "no audio stream"}',
+    );
     return Result.failure(
       lastFailure ??
           const StreamUnavailableFailure(
@@ -911,8 +1259,18 @@ final class YtStreamResolver {
     final bridge = _sessionBridge;
     if (bridge == null) return null;
     try {
+      _logger.debug(
+        'YtStreamResolver',
+        'Invoking WebView session bridge for $videoId.',
+      );
       final resolved = await bridge.resolveEmbedStream(videoId);
-      if (resolved == null) return null;
+      if (resolved == null) {
+        _logger.debug(
+          'YtStreamResolver',
+          'WebView session bridge returned null for $videoId.',
+        );
+        return null;
+      }
       final expiresAtMs = _parseExpiresAtEpochMs(resolved.uri);
       return YtmPlayableStream(
         uri: resolved.uri,
@@ -930,7 +1288,13 @@ final class YtStreamResolver {
         contentLength: resolved.contentLength,
         mimeType: resolved.mimeType,
       );
-    } catch (_) {
+    } catch (error, stack) {
+      _logger.warning(
+        'YtStreamResolver',
+        'WebView session bridge threw for $videoId: $error',
+        error: error,
+        stackTrace: stack,
+      );
       return null;
     }
   }
@@ -939,7 +1303,13 @@ final class YtStreamResolver {
   Future<String?> fetchDescription(String videoId) async {
     try {
       return await _client.fetchVideoDescription(videoId);
-    } catch (_) {
+    } catch (error, stack) {
+      _logger.warning(
+        'YtStreamResolver',
+        'Failed to fetch description for $videoId: $error',
+        error: error,
+        stackTrace: stack,
+      );
       return null;
     }
   }
@@ -963,6 +1333,9 @@ final class YtStreamResolver {
     required bool requireWatchPage,
     required AudioQualityPreference quality,
     required Set<AudioCodec> avoidCodecs,
+    required bool enforceFormat,
+    required String? preferredMime,
+    required AudioCodec? preferredCodec,
   }) async {
     final maxAttempts = _retryBackoff.length + 1;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
@@ -985,7 +1358,18 @@ final class YtStreamResolver {
           candidates,
           quality: quality,
           avoidCodecs: avoidCodecs,
+          enforceFormat: enforceFormat,
+          preferredMime: preferredMime,
+          preferredCodec: preferredCodec,
         );
+        if (selected == null) {
+          return const Result.failure(
+            StreamUnavailableFailure(
+              'No matching audio stream container/codec was returned for this track.',
+              reason: StreamFailureReason.noAudioStream,
+            ),
+          );
+        }
         final expiresAtMs = _parseExpiresAtEpochMs(selected.uri);
         return Result.success(
           YtmPlayableStream(
@@ -1002,17 +1386,34 @@ final class YtStreamResolver {
             durationMs: selected.durationMs,
           ),
         );
-      } catch (error) {
+      } catch (error, stack) {
         final mapped = mapExtractionError(error);
         final isTransient =
             mapped is NetworkFailure ||
             error is TransientFailureException ||
             error is RequestLimitExceededException;
 
+        final reasonText = mapped is StreamUnavailableFailure
+            ? ' reason=${mapped.reason.name}'
+            : '';
+        _logger.warning(
+          'YtStreamResolver',
+          'Attempt ${attempt + 1}/$maxAttempts failed for $videoId '
+              'client=${profile.name} mapped=${mapped.runtimeType}$reasonText '
+              'transient=$isTransient: $error',
+          error: error,
+          stackTrace: stack,
+        );
+
         if (!isTransient || attempt >= _retryBackoff.length) {
           return Result.failure(mapped);
         }
-        await _delay(_retryBackoff[attempt]);
+        final delay = _retryBackoff[attempt];
+        _logger.debug(
+          'YtStreamResolver',
+          'Retrying $videoId (${profile.name}) in ${delay.inMilliseconds}ms.',
+        );
+        await _delay(delay);
       }
     }
 
@@ -1024,15 +1425,36 @@ final class YtStreamResolver {
     );
   }
 
-  YtAudioCandidate _selectCandidate(
+  YtAudioCandidate? _selectCandidate(
     List<YtAudioCandidate> candidates, {
     required AudioQualityPreference quality,
     Set<AudioCodec> avoidCodecs = const <AudioCodec>{},
+    bool enforceFormat = false,
+    String? preferredMime,
+    AudioCodec? preferredCodec,
   }) {
-    final preferred = candidates
-        .where((YtAudioCandidate c) => !avoidCodecs.contains(c.codec))
-        .toList(growable: false);
-    final pool = preferred.isNotEmpty ? preferred : candidates;
+    final List<YtAudioCandidate> pool;
+    if (enforceFormat) {
+      final matching = candidates
+          .where(
+            (YtAudioCandidate c) => _matchesPreservedFormat(
+              mimeType: c.mimeType,
+              codec: c.codec,
+              preferredMime: preferredMime,
+              preferredCodec: preferredCodec,
+            ),
+          )
+          .toList(growable: false);
+      if (matching.isEmpty) {
+        return null;
+      }
+      pool = matching;
+    } else {
+      final preferred = candidates
+          .where((YtAudioCandidate c) => !avoidCodecs.contains(c.codec))
+          .toList(growable: false);
+      pool = preferred.isNotEmpty ? preferred : candidates;
+    }
     final sorted = List<YtAudioCandidate>.of(pool)
       ..sort((YtAudioCandidate a, YtAudioCandidate b) {
         return a.bitrateKbps.compareTo(b.bitrateKbps);
@@ -1053,6 +1475,34 @@ final class YtStreamResolver {
       case AudioQualityPreference.lossless:
         return sorted.last;
     }
+  }
+
+  static String? _normalizeMimeType(String? rawMime) {
+    if (rawMime == null) return null;
+    final clean = rawMime.split(';').first.trim().toLowerCase();
+    return clean.isEmpty ? null : clean;
+  }
+
+  static bool _matchesPreservedFormat({
+    required String? mimeType,
+    required AudioCodec codec,
+    required String? preferredMime,
+    required AudioCodec? preferredCodec,
+  }) {
+    final normalizedCandidateMime = _normalizeMimeType(mimeType);
+    if (preferredMime != null) {
+      if (normalizedCandidateMime != null) {
+        return normalizedCandidateMime == preferredMime;
+      }
+      if (preferredCodec != null) {
+        return codec == preferredCodec;
+      }
+      return false;
+    }
+    if (preferredCodec != null) {
+      return codec == preferredCodec;
+    }
+    return true;
   }
 
   int? _parseExpiresAtEpochMs(Uri uri) {

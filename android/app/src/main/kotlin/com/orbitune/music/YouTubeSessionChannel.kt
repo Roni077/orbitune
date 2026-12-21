@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -69,10 +70,12 @@ class YouTubeSessionChannel(
     ) {
         destroyActiveWebView()
         val completed = AtomicBoolean(false)
+        Log.d(TAG, "resolveEmbedStream start videoId=$videoId")
 
         val webView = try {
             WebView(context.applicationContext)
         } catch (error: Throwable) {
+            Log.w(TAG, "resolveEmbedStream WebView unavailable for $videoId: ${error.message}", error)
             result.error("WEBVIEW_UNAVAILABLE", error.message, null)
             return
         }
@@ -103,7 +106,10 @@ class YouTubeSessionChannel(
             }
         }
 
-        val timeoutRunnable = Runnable { finishNull() }
+        val timeoutRunnable = Runnable {
+            Log.w(TAG, "resolveEmbedStream timed out after 12000ms for videoId=$videoId (hasPot=${!capturedPoToken.isNullOrBlank()})")
+            finishNull()
+        }
         mainHandler.postDelayed(timeoutRunnable, 12_000L)
 
         var capturedPoToken: String? = null
@@ -129,30 +135,62 @@ class YouTubeSessionChannel(
                     if (!reqUa.isNullOrBlank()) {
                         capturedUserAgent = reqUa
                     }
+                    val umpParam = uri.getQueryParameter("ump")
+                    val hasUmp = umpParam != null && umpParam != "0"
+                    val sabrParam = uri.getQueryParameter("sabr")
+                    val hasSabr = sabrParam != null && sabrParam != "0"
+                    val clen = uri.getQueryParameter("clen")?.toLongOrNull()
+                    Log.d(
+                        TAG,
+                        "Intercepted videoplayback videoId=$videoId mime=$mime " +
+                            "hasPot=${pot != null} hasUmp=$hasUmp sabr=$hasSabr " +
+                            "clen=${clen ?: -1} url=${sanitizeUrlForLog(uri)}",
+                    )
 
-                    if (mime.startsWith("audio/")) {
-                        mainHandler.removeCallbacks(timeoutRunnable)
-                        val cleanUri = stripRangeParam(uri)
-                        val clen = uri.getQueryParameter("clen")?.toLongOrNull()
-                        finishSuccess(
-                            mapOf(
-                                "uri" to cleanUri.toString(),
-                                "mimeType" to mime,
-                                "poToken" to capturedPoToken,
-                                "userAgent" to capturedUserAgent,
-                                "contentLength" to clen,
-                            ),
+                    if (!mime.startsWith("audio/")) {
+                        Log.d(
+                            TAG,
+                            "Skipping intercepted videoplayback videoId=$videoId: " +
+                                "non-audio mime=${mime.ifEmpty { "<missing>" }}",
                         )
-                        // Return an empty 204 so WebView does not buffer audio data.
-                        return WebResourceResponse(
-                            "text/plain",
-                            "utf-8",
-                            204,
-                            "No Content",
-                            emptyMap(),
-                            ByteArrayInputStream(ByteArray(0)),
-                        )
+                        return super.shouldInterceptRequest(view, request)
                     }
+
+                    if (hasUmp || hasSabr) {
+                        Log.w(
+                            TAG,
+                            "Skipping intercepted videoplayback videoId=$videoId: " +
+                                "hasUmp=$hasUmp hasSabr=$hasSabr mime=$mime clen=${clen ?: -1}",
+                        )
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    val cleanUri = stripRangeParam(uri)
+                    Log.d(
+                        TAG,
+                        "Matched audio URL videoId=$videoId mime=$mime " +
+                            "hasPot=${!capturedPoToken.isNullOrBlank()} " +
+                            "clen=${clen ?: -1} url=${sanitizeUrlForLog(cleanUri)}",
+                    )
+                    finishSuccess(
+                        mapOf(
+                            "uri" to cleanUri.toString(),
+                            "mimeType" to mime,
+                            "poToken" to capturedPoToken,
+                            "userAgent" to capturedUserAgent,
+                            "contentLength" to clen,
+                        ),
+                    )
+                    // Return an empty 204 so WebView does not buffer audio data.
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        204,
+                        "No Content",
+                        emptyMap(),
+                        ByteArrayInputStream(ByteArray(0)),
+                    )
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -187,10 +225,12 @@ class YouTubeSessionChannel(
     private fun fetchSessionContext(result: MethodChannel.Result) {
         destroyActiveWebView()
         val completed = AtomicBoolean(false)
+        Log.d(TAG, "getSessionContext start")
 
         val webView = try {
             WebView(context.applicationContext)
         } catch (error: Throwable) {
+            Log.w(TAG, "getSessionContext WebView unavailable: ${error.message}", error)
             result.error("WEBVIEW_UNAVAILABLE", error.message, null)
             return
         }
@@ -205,6 +245,7 @@ class YouTubeSessionChannel(
 
         val timeoutRunnable = Runnable {
             if (completed.compareAndSet(false, true)) {
+                Log.w(TAG, "getSessionContext timed out after 8000ms (uaLen=${ua.length})")
                 destroyActiveWebView()
                 result.success(mapOf("userAgent" to ua))
             }
@@ -223,6 +264,10 @@ class YouTubeSessionChannel(
                         val cleaned = raw?.trim()?.trim('"')?.takeIf {
                             it.isNotEmpty() && it != "null"
                         }
+                        Log.d(
+                            TAG,
+                            "getSessionContext completed hasVisitorData=${cleaned != null} uaLen=${ua.length}",
+                        )
                         destroyActiveWebView()
                         result.success(
                             mapOf(
@@ -253,5 +298,33 @@ class YouTubeSessionChannel(
             }
         }
         return builder.build()
+    }
+
+    private fun sanitizeUrlForLog(uri: Uri): String {
+        val names = uri.queryParameterNames
+        if (names.isEmpty()) {
+            return uri.toString()
+        }
+        val builder = uri.buildUpon().clearQuery()
+        for (name in names) {
+            if (REDACTED_QUERY_KEYS.contains(name.lowercase())) continue
+            for (value in uri.getQueryParameters(name)) {
+                builder.appendQueryParameter(name, value)
+            }
+        }
+        return builder.build().toString()
+    }
+
+    companion object {
+        private const val TAG = "Orbitune.YtSession"
+        private val REDACTED_QUERY_KEYS = setOf(
+            "sig",
+            "signature",
+            "s",
+            "lsig",
+            "pot",
+            "n",
+            "ip",
+        )
     }
 }

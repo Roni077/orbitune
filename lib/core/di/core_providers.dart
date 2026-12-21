@@ -3,11 +3,17 @@ import 'package:orbitune/core/database/backup_service.dart';
 import 'package:orbitune/core/database/database_helper.dart';
 import 'package:orbitune/core/error/error_handler.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
+import 'package:orbitune/core/logging/debug_log_exporter.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Singleton structured logger provider.
 final appLoggerProvider = Provider<AppLogger>((ref) => AppLogger());
+
+/// Exporter saving redacted diagnostic logs to Downloads or local snapshot.
+final debugLogExporterProvider = Provider<DebugLogExporter>(
+  (ref) => DebugLogExporter(),
+);
 
 /// Singleton centralized error handler provider.
 final errorHandlerProvider = Provider<ErrorHandler>(

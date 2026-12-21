@@ -425,5 +425,10 @@
   "playerSleepActiveLabel": "Temporizador activo",
   "settingsAutoplay": "Reproducir similares automáticamente",
   "settingsAutoplaySubtitle": "Añade pistas relacionadas cuando la cola esté por terminar",
-  "commonLoadMore": "Cargar más"
+  "commonLoadMore": "Cargar más",
+  "settingsExportDebugLogs": "Guardar registros en Descargas",
+  "settingsExportDebugLogsSubtitle": "Exportar diagnósticos redactados de reproducción y streaming",
+  "settingsShareDebugLogsAction": "Compartir",
+  "feedbackDebugLogsSaved": "Registros guardados en {path}.",
+  "feedbackDebugLogsSaveFailed": "No se pudieron guardar los registros."
 }

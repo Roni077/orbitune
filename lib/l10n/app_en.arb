@@ -634,5 +634,17 @@
   "playerSleepActiveLabel": "Sleep timer active",
   "settingsAutoplay": "Autoplay similar songs",
   "settingsAutoplaySubtitle": "Automatically add related tracks when the queue is about to end",
-  "commonLoadMore": "Load more"
+  "commonLoadMore": "Load more",
+  "settingsExportDebugLogs": "Save debug logs to Downloads",
+  "settingsExportDebugLogsSubtitle": "Export redacted playback and streaming diagnostics",
+  "settingsShareDebugLogsAction": "Share",
+  "feedbackDebugLogsSaved": "Debug logs saved to {path}.",
+  "@feedbackDebugLogsSaved": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "feedbackDebugLogsSaveFailed": "Could not save debug logs."
 }

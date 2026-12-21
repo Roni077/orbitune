@@ -1,4 +1,5 @@
 import 'package:orbitune/core/error/app_failure.dart';
+import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
 import 'package:orbitune/features/youtube_music/domain/ytm_models.dart';
 
@@ -64,10 +65,16 @@ abstract interface class YouTubeMusicRepository {
   ///
   /// Never assume metadata availability guarantees playable audio; returns
   /// [StreamUnavailableFailure] or [NetworkFailure] when unavailable.
+  ///
+  /// Set [preserveCodec] with [preferredMimeType] and/or [preferredCodec] for
+  /// safe mid-stream refreshes so incompatible containers are never spliced.
   Future<Result<YtmPlayableStream>> resolvePlayableStream(
     String videoId, {
     required AudioQualityPreference quality,
     bool forceRefresh = false,
+    String? preferredMimeType,
+    AudioCodec? preferredCodec,
+    bool preserveCodec = false,
   });
 
   /// Clears cached YouTube Music metadata and short-lived stream entries.

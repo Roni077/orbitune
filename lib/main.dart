@@ -27,6 +27,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// caching, deferred cache pruning, Hive metadata cache, and [OrbituneAudioHandler].
 Future<void> main() async {
   final logger = AppLogger();
+  attachPackageLogging(logger);
   final errorHandler = ErrorHandler(logger);
 
   await errorHandler.runGuarded(() async {
@@ -57,9 +58,12 @@ Future<void> main() async {
     }
 
     final metadataCache = HiveMetadataCache(logger: logger, box: ytmCacheBox);
-    const sessionBridge = MethodChannelYouTubeSessionBridge();
+    final sessionBridge = MethodChannelYouTubeSessionBridge(logger: logger);
     final streamResolver = YtStreamResolver(
-      client: YoutubeExplodeStreamClient(sessionBridge: sessionBridge),
+      client: YoutubeExplodeStreamClient(
+        sessionBridge: sessionBridge,
+        logger: logger,
+      ),
       logger: logger,
       sessionBridge: sessionBridge,
     );

@@ -1421,4 +1421,22 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get commonLoadMore => 'Load more';
+
+  @override
+  String get settingsExportDebugLogs => 'Save debug logs to Downloads';
+
+  @override
+  String get settingsExportDebugLogsSubtitle =>
+      'Export redacted playback and streaming diagnostics';
+
+  @override
+  String get settingsShareDebugLogsAction => 'Share';
+
+  @override
+  String feedbackDebugLogsSaved(String path) {
+    return 'Debug logs saved to $path.';
+  }
+
+  @override
+  String get feedbackDebugLogsSaveFailed => 'Could not save debug logs.';
 }

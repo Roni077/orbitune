@@ -300,14 +300,23 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
         final song = await _client.getSong(trimmed);
         final description = await _streamResolver.fetchDescription(trimmed);
         final upNexts = await _safeGetUpNexts(trimmed);
+        final cleanedArtist = _sanitizeArtistLabel(song.artist.name);
+        final songArtist = cleanedArtist.isEmpty
+            ? 'Unknown Artist'
+            : cleanedArtist;
+        if (songArtist == 'Unknown Artist') {
+          _logMissingArtist(
+            source: 'getSong',
+            id: song.videoId,
+            rawArtist: song.artist.name,
+          );
+        }
         final track = Track(
           id: song.videoId,
           sourceType: TrackSourceType.youtubeMusic,
           externalId: song.videoId,
           title: song.name,
-          artist: song.artist.name.isEmpty
-              ? 'Unknown Artist'
-              : song.artist.name,
+          artist: songArtist,
           artistId: song.artist.artistId,
           durationMs: song.duration * 1000,
           artworkUrl: _bestThumbnail(song.thumbnails),
@@ -370,7 +379,7 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
 
         return YtmArtistDetails(
           id: artist.artistId,
-          name: artist.name,
+          name: Track.normalizeArtistName(artist.name),
           artworkUrl: _bestThumbnail(artist.thumbnails),
           topSongs: topSongs.map(_mapSongDetailed).toList(growable: false),
           albums: discographyAlbums
@@ -417,13 +426,12 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
       fetchRemote: () async {
         final album = await _client.getAlbum(trimmed);
         final art = _bestThumbnail(album.thumbnails);
+        final albumArtist = _sanitizeArtistLabel(album.artist.name);
         return YtmAlbumDetails(
           id: album.albumId,
           playlistId: album.playlistId,
           title: album.name,
-          artistName: album.artist.name.isEmpty
-              ? 'Various Artists'
-              : album.artist.name,
+          artistName: albumArtist.isEmpty ? 'Various Artists' : albumArtist,
           artistId: album.artist.artistId,
           year: album.year,
           artworkUrl: art,
@@ -472,7 +480,15 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
                 title: v.name,
                 artist: () {
                   final clean = _sanitizeArtistLabel(v.artist.name);
-                  return clean.isEmpty ? 'Unknown Artist' : clean;
+                  if (clean.isEmpty) {
+                    _logMissingArtist(
+                      source: 'getPlaylist',
+                      id: v.videoId,
+                      rawArtist: v.artist.name,
+                    );
+                    return 'Unknown Artist';
+                  }
+                  return clean;
                 }(),
                 artistId: v.artist.artistId,
                 durationMs: (v.duration ?? 0) * 1000,
@@ -482,12 +498,11 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
               ),
             )
             .toList(growable: false);
+        final playlistAuthor = _sanitizeArtistLabel(playlist.artist.name);
         return YtmPlaylistDetails(
           id: playlist.playlistId,
           title: playlist.name,
-          authorName: playlist.artist.name.isEmpty
-              ? 'Orbitune'
-              : playlist.artist.name,
+          authorName: playlistAuthor.isEmpty ? 'Orbitune' : playlistAuthor,
           authorId: playlist.artist.artistId,
           artworkUrl: _bestThumbnail(playlist.thumbnails),
           trackCount: tracks.isNotEmpty ? tracks.length : playlist.videoCount,
@@ -567,10 +582,16 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     String videoId, {
     required AudioQualityPreference quality,
     bool forceRefresh = false,
+    String? preferredMimeType,
+    AudioCodec? preferredCodec,
+    bool preserveCodec = false,
   }) => _streamResolver.resolvePlayableStream(
     videoId,
     quality: quality,
     forceRefresh: forceRefresh,
+    preferredMimeType: preferredMimeType,
+    preferredCodec: preferredCodec,
+    preserveCodec: preserveCodec,
   );
 
   @override
@@ -595,8 +616,13 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
           return Result.success(
             CachedResponse<T>(data: decode(fresh.payload), isStale: false),
           );
-        } catch (_) {
-          // Ignore invalid cache payload and fetch fresh data.
+        } catch (error, stack) {
+          _logger.warning(
+            'YouTubeMusicRepo',
+            'Fresh cache decode failed for key=$cacheKey; refetching: $error',
+            error: error,
+            stackTrace: stack,
+          );
         }
       }
     }
@@ -609,8 +635,13 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
           return Result.success(
             CachedResponse<T>(data: decode(stale.payload), isStale: true),
           );
-        } catch (_) {
-          // Fall through to offline network failure.
+        } catch (error, stack) {
+          _logger.warning(
+            'YouTubeMusicRepo',
+            'Offline stale cache decode failed for key=$cacheKey: $error',
+            error: error,
+            stackTrace: stack,
+          );
         }
       }
       return const Result.failure(
@@ -633,8 +664,13 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
             return Result.success(
               CachedResponse<T>(data: decode(stale.payload), isStale: true),
             );
-          } catch (_) {
-            // Fall through to failure.
+          } catch (error, stack) {
+            _logger.warning(
+              'YouTubeMusicRepo',
+              'Fallback stale cache decode failed for key=$cacheKey: $error',
+              error: error,
+              stackTrace: stack,
+            );
           }
         }
         return Result.failure(failure);
@@ -740,7 +776,7 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
               id: item.videoId,
               kind: YtmItemKind.song,
               title: item.title,
-              subtitle: item.artists.name,
+              subtitle: _sanitizeArtistLabel(item.artists.name),
               artistId: item.artists.artistId,
               albumName: item.album?.name,
               albumId: item.album?.albumId,
@@ -749,7 +785,13 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
             ),
           )
           .toList(growable: false);
-    } catch (_) {
+    } catch (error, stack) {
+      _logger.warning(
+        'YouTubeMusicRepo',
+        '_safeGetUpNexts failed for videoId=$videoId: $error',
+        error: error,
+        stackTrace: stack,
+      );
       return const <YtmDiscoveryItem>[];
     }
   }
@@ -757,7 +799,13 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
   Future<List<SongDetailed>> _safeGetArtistSongs(String artistId) async {
     try {
       return await _client.getArtistSongs(artistId);
-    } catch (_) {
+    } catch (error, stack) {
+      _logger.warning(
+        'YouTubeMusicRepo',
+        '_safeGetArtistSongs failed for artistId=$artistId: $error',
+        error: error,
+        stackTrace: stack,
+      );
       return const <SongDetailed>[];
     }
   }
@@ -765,7 +813,13 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
   Future<List<AlbumDetailed>> _safeGetArtistAlbums(String artistId) async {
     try {
       return await _client.getArtistAlbums(artistId);
-    } catch (_) {
+    } catch (error, stack) {
+      _logger.warning(
+        'YouTubeMusicRepo',
+        '_safeGetArtistAlbums failed for artistId=$artistId: $error',
+        error: error,
+        stackTrace: stack,
+      );
       return const <AlbumDetailed>[];
     }
   }
@@ -773,7 +827,13 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
   Future<List<AlbumDetailed>> _safeGetArtistSingles(String artistId) async {
     try {
       return await _client.getArtistSingles(artistId);
-    } catch (_) {
+    } catch (error, stack) {
+      _logger.warning(
+        'YouTubeMusicRepo',
+        '_safeGetArtistSingles failed for artistId=$artistId: $error',
+        error: error,
+        stackTrace: stack,
+      );
       return const <AlbumDetailed>[];
     }
   }
@@ -933,12 +993,12 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
   }
 
   String _sanitizeArtistLabel(String raw, {String? fallback}) {
-    final trimmed = raw.trim();
-    if (_isNonArtistToken(trimmed)) {
-      final fb = fallback?.trim() ?? '';
+    final normalized = Track.normalizeArtistName(raw);
+    if (_isNonArtistToken(normalized)) {
+      final fb = Track.normalizeArtistName(fallback ?? '');
       return _isNonArtistToken(fb) ? '' : fb;
     }
-    return trimmed;
+    return normalized;
   }
 
   String _cleanTwoRowSubtitle(String raw) {
@@ -946,7 +1006,7 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     if (trimmed.isEmpty) return '';
     final parts = trimmed
         .split('•')
-        .map((String s) => s.trim())
+        .map(Track.normalizeArtistName)
         .where((String s) => !_isNonArtistToken(s))
         .toList(growable: false);
     if (parts.isEmpty) {
@@ -955,34 +1015,64 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     return parts.first;
   }
 
-  YtmDiscoveryItem _mapSongDetailed(SongDetailed s, {String? fallbackArt}) =>
-      YtmDiscoveryItem(
-        id: s.videoId,
-        kind: YtmItemKind.song,
-        title: s.name,
-        subtitle: _sanitizeArtistLabel(s.artist.name, fallback: s.album?.name),
-        artistId: s.artist.artistId,
-        albumName: s.album?.name,
-        albumId: s.album?.albumId,
-        durationMs: (s.duration ?? 0) * 1000,
-        artworkUrl: _bestThumbnail(s.thumbnails) ?? fallbackArt,
-      );
+  void _logMissingArtist({
+    required String source,
+    required String id,
+    required String rawArtist,
+  }) {
+    _logger.warning(
+      'YouTubeMusicRepo',
+      'Missing/unknown artist in $source for id=$id (raw="$rawArtist")',
+    );
+  }
 
-  YtmDiscoveryItem _mapVideoDetailed(VideoDetailed v) => YtmDiscoveryItem(
-    id: v.videoId,
-    kind: YtmItemKind.video,
-    title: v.name,
-    subtitle: _sanitizeArtistLabel(v.artist.name),
-    artistId: v.artist.artistId,
-    durationMs: (v.duration ?? 0) * 1000,
-    artworkUrl: _bestThumbnail(v.thumbnails),
-  );
+  YtmDiscoveryItem _mapSongDetailed(SongDetailed s, {String? fallbackArt}) {
+    final artist = _sanitizeArtistLabel(s.artist.name);
+    if (artist.isEmpty) {
+      _logMissingArtist(
+        source: '_mapSongDetailed',
+        id: s.videoId,
+        rawArtist: s.artist.name,
+      );
+    }
+    return YtmDiscoveryItem(
+      id: s.videoId,
+      kind: YtmItemKind.song,
+      title: s.name,
+      subtitle: artist,
+      artistId: s.artist.artistId,
+      albumName: s.album?.name,
+      albumId: s.album?.albumId,
+      durationMs: (s.duration ?? 0) * 1000,
+      artworkUrl: _bestThumbnail(s.thumbnails) ?? fallbackArt,
+    );
+  }
+
+  YtmDiscoveryItem _mapVideoDetailed(VideoDetailed v) {
+    final artist = _sanitizeArtistLabel(v.artist.name);
+    if (artist.isEmpty) {
+      _logMissingArtist(
+        source: '_mapVideoDetailed',
+        id: v.videoId,
+        rawArtist: v.artist.name,
+      );
+    }
+    return YtmDiscoveryItem(
+      id: v.videoId,
+      kind: YtmItemKind.video,
+      title: v.name,
+      subtitle: artist,
+      artistId: v.artist.artistId,
+      durationMs: (v.duration ?? 0) * 1000,
+      artworkUrl: _bestThumbnail(v.thumbnails),
+    );
+  }
 
   YtmDiscoveryItem _mapAlbumDetailed(AlbumDetailed a) => YtmDiscoveryItem(
     id: a.albumId,
     kind: YtmItemKind.album,
     title: a.name,
-    subtitle: a.artist.name,
+    subtitle: _sanitizeArtistLabel(a.artist.name),
     artistId: a.artist.artistId,
     albumId: a.albumId,
     playlistId: a.playlistId,
@@ -993,21 +1083,24 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
   YtmDiscoveryItem _mapArtistDetailed(ArtistDetailed a) => YtmDiscoveryItem(
     id: a.artistId,
     kind: YtmItemKind.artist,
-    title: a.name,
+    title: Track.normalizeArtistName(a.name),
     subtitle: 'Artist',
     artistId: a.artistId,
     artworkUrl: _bestThumbnail(a.thumbnails),
   );
 
-  YtmDiscoveryItem _mapPlaylistDetailed(PlaylistDetailed p) => YtmDiscoveryItem(
-    id: p.playlistId,
-    kind: YtmItemKind.playlist,
-    title: p.name,
-    subtitle: p.artist.name.isEmpty ? 'Playlist' : p.artist.name,
-    artistId: p.artist.artistId,
-    playlistId: p.playlistId,
-    artworkUrl: _bestThumbnail(p.thumbnails),
-  );
+  YtmDiscoveryItem _mapPlaylistDetailed(PlaylistDetailed p) {
+    final author = _sanitizeArtistLabel(p.artist.name);
+    return YtmDiscoveryItem(
+      id: p.playlistId,
+      kind: YtmItemKind.playlist,
+      title: p.name,
+      subtitle: author.isEmpty ? 'Playlist' : author,
+      artistId: p.artist.artistId,
+      playlistId: p.playlistId,
+      artworkUrl: _bestThumbnail(p.thumbnails),
+    );
+  }
 
   YtmChartsData _parseChartsRaw(Map<String, Object?> raw) {
     final responsiveItems = _collectRenderers(
@@ -1150,7 +1243,10 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
               pageType == 'MUSIC_PAGE_TYPE_USER_CHANNEL') {
             artistId ??= browseId;
             if (trimmedText.isNotEmpty) {
-              artistRuns.add(trimmedText);
+              final normalizedRun = Track.normalizeArtistName(trimmedText);
+              if (normalizedRun.isNotEmpty) {
+                artistRuns.add(normalizedRun);
+              }
             }
           } else if (browseId.startsWith('MPREb') ||
               pageType == 'MUSIC_PAGE_TYPE_ALBUM') {
@@ -1170,6 +1266,7 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     var subtitle = artistRuns.join(' & ');
     if (subtitle.isEmpty && columnTexts.length > 1) {
       final fallbackTokens = columnTexts[1]
+          .map(Track.normalizeArtistName)
           .where((String t) => !_isNonArtistToken(t))
           .toList(growable: false);
       if (fallbackTokens.isNotEmpty) {
@@ -1187,6 +1284,13 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     if (videoId != null && videoId.isNotEmpty) {
       final pageType = _findNestedString(item, 'musicVideoType');
       final isVideo = pageType == 'MUSIC_VIDEO_TYPE_OMV';
+      if (subtitle.isEmpty) {
+        _logMissingArtist(
+          source: '_parseResponsiveItem',
+          id: videoId,
+          rawArtist: columnTexts.length > 1 ? columnTexts[1].join(' | ') : '',
+        );
+      }
       return YtmDiscoveryItem(
         id: videoId,
         kind: isVideo ? YtmItemKind.video : YtmItemKind.song,
@@ -1240,6 +1344,13 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
             as String?;
 
     if (videoId != null && videoId.isNotEmpty) {
+      if (subtitle.isEmpty) {
+        _logMissingArtist(
+          source: '_parseTwoRowRenderer',
+          id: videoId,
+          rawArtist: _extractRunsText(_asMap(item['subtitle'])),
+        );
+      }
       return YtmDiscoveryItem(
         id: videoId,
         kind: YtmItemKind.song,

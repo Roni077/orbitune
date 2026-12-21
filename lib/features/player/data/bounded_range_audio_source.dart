@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:just_audio/just_audio.dart';
+import 'package:orbitune/core/logging/app_logger.dart';
 import 'package:orbitune/features/player/domain/track_stream_resolver.dart';
 
 /// Callback resolving a refreshed stream target when an active chunk returns
@@ -25,8 +26,10 @@ class BoundedRangeAudioSource extends StreamAudioSource {
     String? mimeType,
     this._clientName,
     this.chunkSizeBytes = defaultChunkSizeBytes,
+    this.maxRetries = maxShortReadRetries,
     this.onRefreshStream,
     HttpClient Function()? httpClientFactory,
+    this._logger,
     super.tag,
   }) : _totalLength = (contentLength != null && contentLength > 0)
            ? contentLength
@@ -39,6 +42,9 @@ class BoundedRangeAudioSource extends StreamAudioSource {
   /// Default bounded byte-range chunk size (`512 KB`).
   static const int defaultChunkSizeBytes = 512 * 1024;
 
+  /// Maximum retries for short HTTP `206` reads or zero-byte stalls.
+  static const int maxShortReadRetries = 2;
+
   Uri _uri;
   Map<String, String>? _headers;
   int? _totalLength;
@@ -48,11 +54,15 @@ class BoundedRangeAudioSource extends StreamAudioSource {
   /// Maximum bytes requested per upstream HTTP `Range` request.
   final int chunkSizeBytes;
 
+  /// Maximum number of retry attempts on short HTTP `206` reads or stalls.
+  final int maxRetries;
+
   /// Optional callback invoked once per failure to obtain a fresh stream URI
   /// (e.g., WebView-attested BotGuard stream) and continue mid-stream.
   final StreamRefreshCallback? onRefreshStream;
 
   final HttpClient Function() _httpClientFactory;
+  final AppLogger? _logger;
 
   static HttpClient _defaultHttpClient() => HttpClient()
     ..connectionTimeout = const Duration(seconds: 8)
@@ -66,6 +76,13 @@ class BoundedRangeAudioSource extends StreamAudioSource {
   Future<StreamAudioResponse> request([int? start, int? end]) async {
     final effectiveStart = math.max(0, start ?? 0);
     final totalBefore = _totalLength;
+
+    _logger?.debug(
+      'BoundedRange',
+      'request(start=$start, end=$end) effectiveStart=$effectiveStart '
+          'totalBefore=$totalBefore client=${_clientName ?? "<none>"} '
+          'mime=$_mimeType url=${AppLogger.sanitizeUrlForLog(_uri)}',
+    );
 
     if (totalBefore != null && effectiveStart >= totalBefore) {
       return StreamAudioResponse(
@@ -92,7 +109,14 @@ class BoundedRangeAudioSource extends StreamAudioSource {
         effectiveStart,
         initialEndExclusive - 1,
       );
-    } catch (_) {
+    } catch (error, stack) {
+      _logger?.warning(
+        'BoundedRange',
+        'Initial chunk open failed for bytes=$effectiveStart-'
+            '${initialEndExclusive - 1} client=${_clientName ?? "<none>"}: $error',
+        error: error,
+        stackTrace: stack,
+      );
       httpClient.close(force: true);
       rethrow;
     }
@@ -123,6 +147,7 @@ class BoundedRangeAudioSource extends StreamAudioSource {
     final controller = StreamController<List<int>>();
     var cancelled = false;
     var clientClosed = false;
+    var emittedTotal = 0;
     void closeClient({bool force = false}) {
       if (!clientClosed) {
         clientClosed = true;
@@ -132,6 +157,11 @@ class BoundedRangeAudioSource extends StreamAudioSource {
 
     controller.onCancel = () {
       cancelled = true;
+      _logger?.debug(
+        'BoundedRange',
+        'Stream cancelled at emittedTotal=$emittedTotal '
+            'from start=$effectiveStart client=${_clientName ?? "<none>"}',
+      );
       closeClient(force: true);
     };
 
@@ -139,6 +169,8 @@ class BoundedRangeAudioSource extends StreamAudioSource {
       try {
         var cursor = effectiveStart;
         var currentChunk = firstChunk;
+        var shortReadRetries = 0;
+        var zeroByteStalls = 0;
 
         while (!cancelled) {
           final chunkStart = cursor;
@@ -181,22 +213,108 @@ class BoundedRangeAudioSource extends StreamAudioSource {
           }
 
           cursor += chunkEmitted;
-          if (cancelled || chunkEmitted == 0) {
+          emittedTotal = cursor - effectiveStart;
+          if (cancelled) {
             break;
           }
+          if (chunkEmitted == 0) {
+            zeroByteStalls++;
+            if (!currentChunk.isCompleteFile &&
+                zeroByteStalls <= maxRetries &&
+                (resolvedTotal == null || cursor < finalEndExclusive)) {
+              final retryEndExclusive = _clampChunkEnd(
+                cursor,
+                requestedEndExclusive: end,
+                totalLength: _totalLength,
+              );
+              _logger?.warning(
+                'BoundedRange',
+                'Zero-byte chunk stall at cursor=$cursor '
+                    'requestedSpan=$requestedSpan '
+                    'retrying $zeroByteStalls/$maxRetries '
+                    'client=${_clientName ?? "<none>"}',
+              );
+              currentChunk = await _openChunkWithRefresh(
+                httpClient,
+                cursor,
+                retryEndExclusive - 1,
+              );
+              continue;
+            }
+            _logger?.warning(
+              'BoundedRange',
+              'Zero-byte chunk stall persisted at cursor=$cursor '
+                  'requestedSpan=$requestedSpan attempts=$zeroByteStalls '
+                  'client=${_clientName ?? "<none>"}',
+            );
+            throw HttpException(
+              'Zero-byte chunk stall at byte $cursor after '
+              '$zeroByteStalls attempts',
+              uri: _uri,
+            );
+          }
           if (resolvedTotal != null && cursor >= finalEndExclusive) {
+            _logger?.debug(
+              'BoundedRange',
+              'Stream completed cursor=$cursor expected=$finalEndExclusive '
+                  'emittedTotal=$emittedTotal',
+            );
             break;
           }
           if (end != null && cursor >= end) {
+            _logger?.debug(
+              'BoundedRange',
+              'Stream reached requested end=$end cursor=$cursor '
+                  'emittedTotal=$emittedTotal',
+            );
             break;
           }
           if (!currentChunk.isCompleteFile && chunkEmitted < requestedSpan) {
-            break;
+            shortReadRetries++;
+            if (shortReadRetries <= maxRetries) {
+              final retryEndExclusive = _clampChunkEnd(
+                cursor,
+                requestedEndExclusive: end,
+                totalLength: _totalLength,
+              );
+              _logger?.warning(
+                'BoundedRange',
+                'Short HTTP 206 read at cursor=$cursor '
+                    'chunkEmitted=$chunkEmitted requestedSpan=$requestedSpan '
+                    'retrying $shortReadRetries/$maxRetries '
+                    'client=${_clientName ?? "<none>"} mime=$_mimeType',
+              );
+              currentChunk = await _openChunkWithRefresh(
+                httpClient,
+                cursor,
+                retryEndExclusive - 1,
+              );
+              continue;
+            }
+            _logger?.warning(
+              'BoundedRange',
+              'Short HTTP 206 read persisted at cursor=$cursor '
+                  'chunkEmitted=$chunkEmitted requestedSpan=$requestedSpan '
+                  'attempts=$shortReadRetries '
+                  'client=${_clientName ?? "<none>"} mime=$_mimeType',
+            );
+            throw HttpException(
+              'Short HTTP 206 read at byte $cursor '
+              '($chunkEmitted/$requestedSpan bytes after $shortReadRetries retries)',
+              uri: _uri,
+            );
           }
           if (currentChunk.isCompleteFile) {
+            _logger?.debug(
+              'BoundedRange',
+              'Complete HTTP 200 stream finished cursor=$cursor '
+                  'emittedTotal=$emittedTotal',
+            );
             break;
           }
 
+          shortReadRetries = 0;
+          zeroByteStalls = 0;
           final nextEndExclusive = _clampChunkEnd(
             cursor,
             requestedEndExclusive: end,
@@ -212,6 +330,13 @@ class BoundedRangeAudioSource extends StreamAudioSource {
           );
         }
       } catch (error, stack) {
+        _logger?.warning(
+          'BoundedRange',
+          'Stream loop error emittedTotal=$emittedTotal '
+              'client=${_clientName ?? "<none>"}: $error',
+          error: error,
+          stackTrace: stack,
+        );
         if (!cancelled && !controller.isClosed) {
           controller.addError(error, stack);
         }
@@ -272,15 +397,68 @@ class BoundedRangeAudioSource extends StreamAudioSource {
   ) async {
     try {
       return await _openSingleChunk(httpClient, startInclusive, endInclusive);
-    } on HttpException {
+    } on HttpException catch (error) {
       final refresh = onRefreshStream;
       if (refresh == null) {
         rethrow;
       }
+      _logger?.warning(
+        'BoundedRange',
+        'Chunk HTTP error at bytes=$startInclusive-$endInclusive '
+            'failedClient=${_clientName ?? "<none>"}; invoking onRefreshStream: '
+            '$error',
+      );
       final refreshed = await refresh(failedClientName: _clientName);
       if (refreshed == null) {
+        _logger?.warning(
+          'BoundedRange',
+          'onRefreshStream returned null for bytes=$startInclusive-$endInclusive '
+              'failedClient=${_clientName ?? "<none>"}.',
+        );
         rethrow;
       }
+      final activeMime = _normalizeMimeType(_mimeType);
+      final refreshedMime = _normalizeMimeType(refreshed.mimeType);
+      if (startInclusive > 0) {
+        final mimeMismatch =
+            refreshedMime != null &&
+            activeMime != null &&
+            refreshedMime != activeMime;
+        final lengthMismatch =
+            refreshed.contentLength != null &&
+            refreshed.contentLength! > 0 &&
+            _totalLength != null &&
+            _totalLength! > 0 &&
+            refreshed.contentLength != _totalLength;
+        if (mimeMismatch || lengthMismatch) {
+          _logger?.warning(
+            'BoundedRange',
+            'Refusing incompatible mid-stream refresh at '
+                'bytes=$startInclusive-$endInclusive: '
+                'prevMime=$_mimeType newMime=${refreshed.mimeType ?? "<none>"} '
+                'prevLen=$_totalLength '
+                'newLen=${refreshed.contentLength ?? "<none>"} '
+                'newClient=${refreshed.clientName ?? "<none>"}',
+          );
+          rethrow;
+        }
+      }
+
+      final prevUri = _uri;
+      final prevHeaders = _headers;
+      final prevClientName = _clientName;
+      final prevTotalLength = _totalLength;
+      final prevMimeType = _mimeType;
+
+      _logger?.info(
+        'BoundedRange',
+        'onRefreshStream succeeded at bytes=$startInclusive-$endInclusive '
+            'prevClient=${_clientName ?? "<none>"} '
+            'newClient=${refreshed.clientName ?? "<none>"} '
+            'prevMime=$_mimeType newMime=${refreshed.mimeType ?? "<none>"} '
+            'prevLen=$_totalLength newLen=${refreshed.contentLength ?? "<none>"} '
+            'url=${AppLogger.sanitizeUrlForLog(refreshed.uri)}',
+      );
       _uri = refreshed.uri;
       _headers = refreshed.headers ?? _headers;
       _clientName = refreshed.clientName ?? _clientName;
@@ -290,7 +468,47 @@ class BoundedRangeAudioSource extends StreamAudioSource {
       if (refreshed.mimeType != null && refreshed.mimeType!.isNotEmpty) {
         _mimeType = refreshed.mimeType!;
       }
-      return _openSingleChunk(httpClient, startInclusive, endInclusive);
+
+      final opened = await _openSingleChunk(
+        httpClient,
+        startInclusive,
+        endInclusive,
+      );
+      if (startInclusive > 0) {
+        final openedMime = _normalizeMimeType(opened.contentType);
+        final responseMimeMismatch =
+            openedMime != null &&
+            activeMime != null &&
+            openedMime != activeMime;
+        final responseLengthMismatch =
+            opened.totalLength != null &&
+            opened.totalLength! > 0 &&
+            prevTotalLength != null &&
+            prevTotalLength > 0 &&
+            opened.totalLength != prevTotalLength;
+        if (responseMimeMismatch || responseLengthMismatch) {
+          await opened.response.drain<void>();
+          _uri = prevUri;
+          _headers = prevHeaders;
+          _clientName = prevClientName;
+          _totalLength = prevTotalLength;
+          _mimeType = prevMimeType;
+          _logger?.warning(
+            'BoundedRange',
+            'Refusing incompatible refreshed chunk response at '
+                'bytes=$startInclusive-$endInclusive: '
+                'prevMime=$prevMimeType '
+                'responseMime=${opened.contentType ?? "<none>"} '
+                'prevLen=$prevTotalLength '
+                'responseLen=${opened.totalLength ?? "<none>"}',
+          );
+          throw HttpException(
+            'Refreshed stream container/length mismatch at byte $startInclusive',
+            uri: refreshed.uri,
+          );
+        }
+      }
+      return opened;
     }
   }
 
@@ -299,6 +517,7 @@ class BoundedRangeAudioSource extends StreamAudioSource {
     int startInclusive,
     int endInclusive,
   ) async {
+    final stopwatch = Stopwatch()..start();
     final request = await httpClient.getUrl(_uri);
     _headers?.forEach((String key, String value) {
       if (key.toLowerCase() == 'range') return;
@@ -311,8 +530,23 @@ class BoundedRangeAudioSource extends StreamAudioSource {
     request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
 
     final response = await request.close().timeout(const Duration(seconds: 12));
+    stopwatch.stop();
+    final contentRange = response.headers.value(HttpHeaders.contentRangeHeader);
+    final rawMime = response.headers.contentType?.mimeType;
+    final declaredLength = response.contentLength >= 0
+        ? response.contentLength
+        : null;
+
     if (response.statusCode != HttpStatus.ok &&
         response.statusCode != HttpStatus.partialContent) {
+      _logger?.warning(
+        'BoundedRange',
+        'Chunk HTTP ${response.statusCode} range=$startInclusive-$endInclusive '
+            'contentRange=${contentRange ?? "<none>"} '
+            'contentType=${rawMime ?? "<none>"} '
+            'elapsedMs=${stopwatch.elapsedMilliseconds} '
+            'url=${AppLogger.sanitizeUrlForLog(_uri)}',
+      );
       await response.drain<void>();
       throw HttpException(
         'HTTP ${response.statusCode} while streaming audio range '
@@ -321,12 +555,17 @@ class BoundedRangeAudioSource extends StreamAudioSource {
       );
     }
 
-    final contentRange = response.headers.value(HttpHeaders.contentRangeHeader);
+    _logger?.debug(
+      'BoundedRange',
+      'Chunk HTTP ${response.statusCode} range=$startInclusive-$endInclusive '
+          'contentRange=${contentRange ?? "<none>"} '
+          'contentType=${rawMime ?? "<none>"} '
+          'contentLength=${declaredLength ?? -1} '
+          'elapsedMs=${stopwatch.elapsedMilliseconds} '
+          'client=${_clientName ?? "<none>"}',
+    );
+
     final parsedTotal = _parseTotalFromContentRange(contentRange);
-    final declaredLength = response.contentLength >= 0
-        ? response.contentLength
-        : null;
-    final rawMime = response.headers.contentType?.mimeType;
     return _OpenedChunk(
       response: response,
       requestedEndInclusive: endInclusive,
@@ -335,6 +574,14 @@ class BoundedRangeAudioSource extends StreamAudioSource {
       contentType: rawMime,
       isCompleteFile: response.statusCode == HttpStatus.ok,
     );
+  }
+
+  static String? _normalizeMimeType(String? raw) {
+    if (raw == null) {
+      return null;
+    }
+    final clean = raw.split(';').first.trim().toLowerCase();
+    return clean.isEmpty ? null : clean;
   }
 
   static int? _parseTotalFromContentRange(String? header) {

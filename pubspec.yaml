@@ -21,7 +21,8 @@ dependencies:
 
   # YouTube Music Metadata & Stream Resolution
   dart_ytmusic_api: ^1.3.7
-  youtube_explode_dart: ^3.1.0
+  youtube_explode_dart:
+    path: ./packages/youtube_explode_dart
 
   # State Management & Immutable Models
   flutter_riverpod: ^3.2.1
@@ -60,6 +61,7 @@ dependencies:
   audio_metadata_reader: ^1.8.1
   crypto: ^3.0.8
   package_info_plus: ^10.2.2
+  logging: ^1.3.0
 
   # Lyrics & Routing
   flutter_lyric: ^4.1.0

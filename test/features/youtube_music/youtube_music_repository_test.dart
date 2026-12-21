@@ -21,7 +21,7 @@ class MockYtStreamManifestClient extends Mock
 
 void main() {
   setUpAll(() {
-    registerFallbackValue(YoutubeApiClient.androidVr);
+    registerFallbackValue(YoutubeApiClient.android);
   });
 
   group('HiveMetadataCache', () {
@@ -452,6 +452,234 @@ void main() {
         expect(song.title, 'Aaro Ekbar');
         expect(song.subtitle, 'Rupam Islam & Fossils');
         expect(song.toTrack().artist, 'Rupam Islam & Fossils');
+      },
+    );
+
+    test(
+      'logs warnings for missing artist metadata and upNexts failures',
+      () async {
+        final repo = createRepo();
+
+        when(() => ytmClient.getSong('vid_no_artist')).thenAnswer(
+          (_) async => SongFull(
+            type: 'SONG',
+            videoId: 'vid_no_artist',
+            name: 'Mystery Track',
+            artist: ArtistBasic(name: ''),
+            duration: 180,
+            thumbnails: const <ThumbnailFull>[],
+            formats: const <dynamic>[],
+            adaptiveFormats: const <dynamic>[],
+          ),
+        );
+        when(
+          () => streamClient.fetchVideoDescription('vid_no_artist'),
+        ).thenAnswer((_) async => null);
+        when(
+          () => ytmClient.getUpNexts('vid_no_artist'),
+        ).thenThrow(Exception('upNexts boom'));
+
+        final res = await repo.getSong('vid_no_artist');
+        expect(res.isSuccess, isTrue);
+        expect(res.valueOrNull!.track.artist, 'Unknown Artist');
+        expect(res.valueOrNull!.relatedSongs, isEmpty);
+
+        final warnings = logger.entries
+            .where((LogEntry e) => e.level == LogLevel.warning)
+            .map((LogEntry e) => e.message)
+            .join('\n');
+        expect(warnings, contains('_safeGetUpNexts failed'));
+        expect(warnings, contains('vid_no_artist'));
+        expect(warnings, contains('Missing/unknown artist in getSong'));
+      },
+    );
+
+    test(
+      'strips - Topic suffixes across mappers and drops album fallback in _mapSongDetailed',
+      () async {
+        final repo = createRepo();
+
+        // Pure '- Topic' strips to empty; album name must never leak as artist.
+        when(() => ytmClient.getHomeSections()).thenAnswer(
+          (_) async => <HomeSection>[
+            HomeSection(
+              title: 'Quick Picks',
+              contents: <dynamic>[
+                SongDetailed(
+                  type: 'SONG',
+                  videoId: 'song_topic_1',
+                  name: 'Amake Aamar Moto Thaakte Dao',
+                  artist: ArtistBasic(
+                    artistId: 'UC_anupam',
+                    name: 'Anupam Roy - Topic',
+                  ),
+                  album: AlbumBasic(
+                    albumId: 'MPREb_1',
+                    name: 'Autograph (Original)',
+                  ),
+                  duration: 321,
+                  thumbnails: const <ThumbnailFull>[],
+                ),
+                SongDetailed(
+                  type: 'SONG',
+                  videoId: 'song_emdash_2',
+                  name: 'Evening Rain',
+                  artist: ArtistBasic(
+                    artistId: 'UC_rain',
+                    name: 'Arijit Singh — topic',
+                  ),
+                  duration: 210,
+                  thumbnails: const <ThumbnailFull>[],
+                ),
+                SongDetailed(
+                  type: 'SONG',
+                  videoId: 'song_album_leak',
+                  name: 'Aaro Ekbar',
+                  artist: ArtistBasic(artistId: 'UC_empty', name: 'Song'),
+                  album: AlbumBasic(albumId: 'MPREb_2', name: 'Fossils 2'),
+                  duration: 405,
+                  thumbnails: const <ThumbnailFull>[],
+                ),
+                SongDetailed(
+                  type: 'SONG',
+                  videoId: 'song_pure_topic',
+                  name: 'Only Topic',
+                  artist: ArtistBasic(name: ' - Topic'),
+                  album: AlbumBasic(albumId: 'MPREb_3', name: 'Wrong Album'),
+                  duration: 180,
+                  thumbnails: const <ThumbnailFull>[],
+                ),
+              ],
+            ),
+          ],
+        );
+
+        final home = await repo.getHomeSections(forceRefresh: true);
+        expect(home.isSuccess, isTrue);
+        final items = home.valueOrNull!.data.single.items;
+        expect(items[0].subtitle, 'Anupam Roy');
+        expect(items[0].toTrack().artist, 'Anupam Roy');
+        expect(items[1].subtitle, 'Arijit Singh');
+        expect(items[2].subtitle, isEmpty);
+        expect(items[2].toTrack().artist, 'Unknown Artist');
+        expect(items[3].subtitle, isEmpty);
+        expect(items[3].toTrack().artist, 'Unknown Artist');
+
+        // Stale cached item with '- Topic' is also normalized by toTrack().
+        const staleItem = YtmDiscoveryItem(
+          id: 'stale_1',
+          kind: YtmItemKind.song,
+          title: 'Cached Track',
+          subtitle: 'Anupam Roy - Topic',
+        );
+        expect(staleItem.toTrack().artist, 'Anupam Roy');
+
+        // getSong also strips '- Topic'.
+        when(() => ytmClient.getSong('song_topic_1')).thenAnswer(
+          (_) async => SongFull(
+            type: 'SONG',
+            videoId: 'song_topic_1',
+            name: 'Amake Aamar Moto Thaakte Dao',
+            artist: ArtistBasic(
+              artistId: 'UC_anupam',
+              name: 'Anupam Roy - Topic',
+            ),
+            duration: 321,
+            thumbnails: const <ThumbnailFull>[],
+            formats: const <dynamic>[],
+            adaptiveFormats: const <dynamic>[],
+          ),
+        );
+        when(
+          () => streamClient.fetchVideoDescription('song_topic_1'),
+        ).thenAnswer((_) async => null);
+        when(
+          () => ytmClient.getUpNexts('song_topic_1'),
+        ).thenAnswer((_) async => const <UpNextsDetails>[]);
+
+        final songRes = await repo.getSong('song_topic_1');
+        expect(songRes.isSuccess, isTrue);
+        expect(songRes.valueOrNull!.track.artist, 'Anupam Roy');
+
+        // Chart renderers strip '- Topic' on artist runs and two-row subtitles.
+        when(() => ytmClient.getChartsRaw()).thenAnswer(
+          (_) async => <String, Object?>{
+            'contents': <Object?>[
+              <String, Object?>{
+                'musicResponsiveListItemRenderer': <String, Object?>{
+                  'navigationEndpoint': <String, Object?>{
+                    'watchEndpoint': <String, Object?>{
+                      'videoId': 'chart_topic_1',
+                    },
+                  },
+                  'flexColumns': <Object?>[
+                    <String, Object?>{
+                      'musicResponsiveListItemFlexColumnRenderer':
+                          <String, Object?>{
+                            'text': <String, Object?>{
+                              'runs': <Object?>[
+                                <String, Object?>{'text': 'Chart Topic Song'},
+                              ],
+                            },
+                          },
+                    },
+                    <String, Object?>{
+                      'musicResponsiveListItemFlexColumnRenderer':
+                          <String, Object?>{
+                            'text': <String, Object?>{
+                              'runs': <Object?>[
+                                <String, Object?>{
+                                  'text': 'Anupam Roy - Topic',
+                                  'navigationEndpoint': <String, Object?>{
+                                    'browseEndpoint': <String, Object?>{
+                                      'browseId': 'UC_anupam',
+                                    },
+                                  },
+                                },
+                              ],
+                            },
+                          },
+                    },
+                  ],
+                },
+              },
+              <String, Object?>{
+                'musicTwoRowItemRenderer': <String, Object?>{
+                  'title': <String, Object?>{
+                    'runs': <Object?>[
+                      <String, Object?>{'text': 'Two Row Topic Song'},
+                    ],
+                  },
+                  'subtitle': <String, Object?>{
+                    'runs': <Object?>[
+                      <String, Object?>{
+                        'text': 'Song • Shreya Ghoshal - Topic',
+                      },
+                    ],
+                  },
+                  'navigationEndpoint': <String, Object?>{
+                    'watchEndpoint': <String, Object?>{'videoId': 'two_row_1'},
+                  },
+                },
+              },
+            ],
+          },
+        );
+        final charts = await repo.getCharts(forceRefresh: true);
+        expect(charts.isSuccess, isTrue);
+        final chartSongs = charts.valueOrNull!.data.trendingSongs;
+        expect(
+          chartSongs
+              .firstWhere((YtmDiscoveryItem e) => e.id == 'chart_topic_1')
+              .subtitle,
+          'Anupam Roy',
+        );
+        expect(
+          chartSongs
+              .firstWhere((YtmDiscoveryItem e) => e.id == 'two_row_1')
+              .subtitle,
+          'Shreya Ghoshal',
+        );
       },
     );
   });
