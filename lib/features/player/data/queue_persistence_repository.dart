@@ -92,10 +92,16 @@ final class QueuePersistenceRepository {
       }
 
       final tracks = <Track>[];
-      var currentIndex = 0;
+      var savedCurrentIndex = 0;
+      String? savedCurrentTrackId;
       var positionMs = 0;
 
       for (final row in rows) {
+        final isCurrentRow = (row['is_current'] as num?)?.toInt() == 1;
+        if (isCurrentRow) {
+          savedCurrentTrackId = row['track_id'] as String?;
+          positionMs = (row['position_ms'] as num?)?.toInt() ?? 0;
+        }
         final rawJson = row['source_json'] as String?;
         if (rawJson == null || rawJson.isEmpty) {
           continue;
@@ -105,9 +111,9 @@ final class QueuePersistenceRepository {
           continue;
         }
         final track = Track.fromJson(decoded);
-        if ((row['is_current'] as num?)?.toInt() == 1) {
-          currentIndex = tracks.length;
-          positionMs = (row['position_ms'] as num?)?.toInt() ?? 0;
+        if (isCurrentRow) {
+          savedCurrentIndex = tracks.length;
+          savedCurrentTrackId ??= track.id;
         }
         tracks.add(track);
       }
@@ -122,10 +128,17 @@ final class QueuePersistenceRepository {
         );
       }
 
+      final idMatch = savedCurrentTrackId == null
+          ? -1
+          : tracks.indexWhere((Track t) => t.id == savedCurrentTrackId);
+      final resolvedIndex = idMatch != -1
+          ? idMatch
+          : savedCurrentIndex.clamp(0, tracks.length - 1);
+
       return Result.success(
         RestoredQueueState(
           queue: List<Track>.unmodifiable(tracks),
-          currentIndex: currentIndex.clamp(0, tracks.length - 1),
+          currentIndex: resolvedIndex,
           position: Duration(milliseconds: positionMs < 0 ? 0 : positionMs),
         ),
       );

@@ -107,6 +107,7 @@ sealed class AppSettings with _$AppSettings {
     @Default(false) bool onboardingCompleted,
     @Default(AppConstants.defaultCrossfadeSeconds) int crossfadeSeconds,
     @Default(true) bool gaplessPlayback,
+    @Default(true) bool autoplayEnabled,
     @Default(AudioQualityPreference.high) AudioQualityPreference audioQuality,
     @Default(1.0) double playbackSpeed,
     @Default(false) bool equalizerEnabled,

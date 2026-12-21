@@ -189,5 +189,34 @@ void main() {
       final rows = await (await db2.database).query('queue_state');
       expect(rows.length, 1);
     });
+
+    test(
+      'restores active track index by track_id even when an earlier row is invalid',
+      () async {
+        final saveRes = await repo.saveQueueState(
+          queue: tracks,
+          currentIndex: 1,
+          position: const Duration(seconds: 15),
+        );
+        expect(saveRes.isSuccess, isTrue);
+
+        // Corrupt the first row so its JSON is skipped on restore.
+        final db = await dbHelper.database;
+        await db.update(
+          'queue_state',
+          <String, Object?>{'source_json': ''},
+          where: 'position = ?',
+          whereArgs: <Object?>[0],
+        );
+
+        final restored = await repo.restoreQueueState();
+        expect(restored.isSuccess, isTrue);
+        final value = restored.valueOrNull!;
+        expect(value.queue.length, 1);
+        expect(value.queue[0].id, 'q2');
+        expect(value.currentIndex, 0);
+        expect(value.position, const Duration(seconds: 15));
+      },
+    );
   });
 }

@@ -110,6 +110,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     YoutubeExplode? explode,
     OrbituneYoutubeHttpClient? httpClient,
     this._sessionBridge,
+    this.verifyReachability = false,
   }) {
     final resolvedHttpClient =
         httpClient ?? (explode == null ? OrbituneYoutubeHttpClient() : null);
@@ -120,6 +121,13 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
   late final YoutubeExplode _explode;
   late final OrbituneYoutubeHttpClient? _directHttpClient;
   final YouTubeSessionBridge? _sessionBridge;
+
+  /// Whether to run a blocking pre-flight `Range: bytes=0-1023` reachability
+  /// probe on direct InnerTube candidates before returning them.
+  ///
+  /// Defaults to `false` so playback starts immediately and
+  /// `BoundedRangeAudioSource` handles any HTTP `403`/`410` transparently.
+  final bool verifyReachability;
   String? _cachedVisitorData;
 
   @override
@@ -401,6 +409,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       }
 
       if (candidates.isNotEmpty) {
+        if (!verifyReachability) {
+          return candidates;
+        }
         final verified = await _filterRangeReachable(
           httpClient,
           candidates,
@@ -469,6 +480,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       }
 
       if (candidates.isNotEmpty) {
+        if (!verifyReachability) {
+          return candidates;
+        }
         return _filterRangeReachable(httpClient, candidates, clientHeaders);
       }
 
@@ -527,15 +541,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
           ua ??
           YoutubeHttpClient.defaultHeaders['user-agent'] ??
           'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36',
+      for (final entry in client.headers.entries)
+        entry.key: entry.value.toString(),
     };
-    final origin = client.headers['Origin']?.toString();
-    if (origin != null && origin.isNotEmpty) {
-      headers['Origin'] = origin;
-    }
-    final referer = client.headers['Referer']?.toString();
-    if (referer != null && referer.isNotEmpty) {
-      headers['Referer'] = referer;
-    }
     return headers;
   }
 
@@ -600,10 +608,10 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
 typedef YtClientProfile = ({String name, YoutubeApiClient client});
 
 /// Lazily resolves playable audio streams at play/queue time using
-/// unrestricted multi-client fallbacks (`androidVr -> tv -> androidSdkless ->
-/// ios -> mweb -> mediaConnect` + Android WebView fallback), failed-client/codec
-/// rotation across retries, exponential backoff, request deduplication, URL
-/// expiry caching, and exhaustive error mapping.
+/// unrestricted multi-client fallbacks (`visionOs -> android -> tv -> ios ->
+/// mweb -> mediaConnect -> androidVr -> androidSdkless` + Android WebView
+/// fallback), failed-client/codec rotation across retries, exponential backoff,
+/// request deduplication, URL expiry caching, and exhaustive error mapping.
 final class YtStreamResolver {
   /// Creates a [YtStreamResolver].
   YtStreamResolver({
@@ -618,21 +626,64 @@ final class YtStreamResolver {
        _profiles =
            clientProfiles ??
            <YtClientProfile>[
-             (name: 'androidVr', client: unrestrictedClient(_androidVrClient)),
+             (name: 'visionOs', client: unrestrictedClient(_visionOsClient)),
+             (name: 'android', client: unrestrictedClient(_androidClient)),
              (name: 'tv', client: unrestrictedClient(YoutubeApiClient.tv)),
-             (
-               name: 'androidSdkless',
-               client: unrestrictedClient(YoutubeApiClient.androidSdkless),
-             ),
              (name: 'ios', client: unrestrictedClient(YoutubeApiClient.ios)),
              (name: 'mweb', client: unrestrictedClient(YoutubeApiClient.mweb)),
              (
                name: 'mediaConnect',
                client: unrestrictedClient(YoutubeApiClient.mediaConnect),
              ),
+             (name: 'androidVr', client: unrestrictedClient(_androidVrClient)),
+             (
+               name: 'androidSdkless',
+               client: unrestrictedClient(YoutubeApiClient.androidSdkless),
+             ),
            ];
 
-  /// Updated `ANDROID_VR` 1.66.20 profile with matching Oculus Quest 3 UA.
+  /// 2026 primary tokenless `VISIONOS` 1.02 profile (`RealityDevice17,1`).
+  static const YoutubeApiClient _visionOsClient = YoutubeApiClient(
+    <String, dynamic>{
+      'context': <String, dynamic>{
+        'client': <String, dynamic>{
+          'clientName': 'VISIONOS',
+          'clientVersion': '1.02',
+          'deviceMake': 'Apple',
+          'deviceModel': 'RealityDevice17,1',
+          'userAgent':
+              'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) '
+              'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 '
+              'Safari/605.1.15',
+          'osName': 'visionOS',
+          'osVersion': '26.5.23O471',
+          'hl': 'en',
+          'timeZone': 'UTC',
+          'utcOffsetMinutes': 0,
+        },
+      },
+    },
+    'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+  );
+
+  /// Updated 2026 `ANDROID` 21.26.364 profile.
+  static const YoutubeApiClient
+  _androidClient = YoutubeApiClient(<String, dynamic>{
+    'context': <String, dynamic>{
+      'client': <String, dynamic>{
+        'clientName': 'ANDROID',
+        'clientVersion': '21.26.364',
+        'androidSdkVersion': 30,
+        'userAgent':
+            'com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip',
+        'hl': 'en',
+        'timeZone': 'UTC',
+        'utcOffsetMinutes': 0,
+      },
+    },
+  }, 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false');
+
+  /// Legacy `ANDROID_VR` 1.66.20 profile retained as fallback.
   static const YoutubeApiClient
   _androidVrClient = YoutubeApiClient(<String, dynamic>{
     'context': <String, dynamic>{

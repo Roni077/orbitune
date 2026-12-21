@@ -292,9 +292,12 @@ class OrbituneAudioHandler extends BaseAudioHandler
   }
 
   /// Appends [track] to the end of the queue.
-  Future<Result<void>> enqueueTrack(Track track) async {
+  Future<Result<void>> enqueueTrack(
+    Track track, {
+    bool isAutoplay = false,
+  }) async {
     await ensureSessionInitialized();
-    final res = await _engine.addToQueue(track);
+    final res = await _engine.addToQueue(track, isAutoplay: isAutoplay);
     await persistQueueNow();
     return res;
   }

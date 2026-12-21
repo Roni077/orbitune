@@ -211,8 +211,12 @@ class QueueScreen extends ConsumerWidget {
                               onSelected: (String action) {
                                 switch (action) {
                                   case 'play_next':
-                                    final target = (snapshot.currentIndex + 1)
-                                        .clamp(0, snapshot.queue.length - 1);
+                                    final target = index < snapshot.currentIndex
+                                        ? snapshot.currentIndex
+                                        : (snapshot.currentIndex + 1).clamp(
+                                            0,
+                                            snapshot.queue.length - 1,
+                                          );
                                     notifier.reorderQueue(index, target);
                                   case 'remove':
                                     notifier.removeFromQueue(index);

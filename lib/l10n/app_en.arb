@@ -632,5 +632,7 @@
   },
   "playerSleepEndOfTrack": "End of current track",
   "playerSleepActiveLabel": "Sleep timer active",
+  "settingsAutoplay": "Autoplay similar songs",
+  "settingsAutoplaySubtitle": "Automatically add related tracks when the queue is about to end",
   "commonLoadMore": "Load more"
 }

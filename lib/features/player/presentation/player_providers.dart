@@ -167,9 +167,17 @@ final isTrackFavoriteProvider = FutureProvider.family<bool, String>((
 /// Riverpod [Notifier] coordinating [OrbituneAudioHandler], [AppSettings]
 /// synchronization, startup queue restoration, and lifecycle pauses.
 class PlayerNotifier extends Notifier<PlaybackStateSnapshot> {
+  static const int _maxAutoplayHistory = 100;
+  static const int _autoplayBatchSize = 5;
+  static const int _autoplayMinDurationMs = 30 * 1000;
+  static const int _autoplayMaxDurationMs = 8 * 60 * 1000;
+
   StreamSubscription<PlaybackStateSnapshot>? _snapshotSub;
   AppLifecycleListener? _lifecycleListener;
   bool _restoredOnce = false;
+  bool _isFetchingAutoplay = false;
+  String? _lastObservedTrackId;
+  final Set<String> _autoplayHistoryIds = <String>{};
 
   OrbituneAudioHandler get _handler => ref.read(audioHandlerProvider);
 
@@ -192,6 +200,19 @@ class PlayerNotifier extends Notifier<PlaybackStateSnapshot> {
       PlaybackStateSnapshot snapshot,
     ) {
       state = snapshot;
+      final trackId = snapshot.currentTrack?.id;
+      final isReady =
+          snapshot.status == PlayerStatus.ready ||
+          snapshot.status == PlayerStatus.buffering;
+      if (trackId != null && isReady && trackId != _lastObservedTrackId) {
+        _lastObservedTrackId = trackId;
+        _recordAutoplayHistory(trackId);
+        final extId = snapshot.currentTrack?.externalId;
+        if (extId != null && extId.isNotEmpty) {
+          _recordAutoplayHistory(extId);
+        }
+        unawaited(_maybeSeedAutoplay(snapshot));
+      }
     });
 
     _lifecycleListener?.dispose();
@@ -219,22 +240,61 @@ class PlayerNotifier extends Notifier<PlaybackStateSnapshot> {
     return handler.currentSnapshot;
   }
 
+  void _recordAutoplayHistory(String id) {
+    if (_autoplayHistoryIds.contains(id)) {
+      return;
+    }
+    if (_autoplayHistoryIds.length >= _maxAutoplayHistory) {
+      _autoplayHistoryIds.remove(_autoplayHistoryIds.first);
+    }
+    _autoplayHistoryIds.add(id);
+  }
+
   /// Plays a single [track], replacing the active queue and seeding Up Next
-  /// suggestions when playing an isolated remote track so Skip Next is active.
+  /// suggestions when autoplay is enabled.
   Future<Result<void>> playTrack(Track track) async {
     final res = await _handler.playTracks(
       <Track>[track],
       initialIndex: 0,
       autoPlay: true,
     );
-    if (res.isSuccess && track.sourceType == TrackSourceType.youtubeMusic) {
-      unawaited(_enqueueRelatedUpNext(track));
+    if (res.isSuccess) {
+      unawaited(_maybeSeedAutoplay(state));
     }
     return res;
   }
 
-  Future<void> _enqueueRelatedUpNext(Track track) async {
+  Future<void> _maybeSeedAutoplay(PlaybackStateSnapshot snapshot) async {
+    if (_isFetchingAutoplay) {
+      return;
+    }
+    if (snapshot.status == PlayerStatus.loading ||
+        snapshot.status == PlayerStatus.idle) {
+      return;
+    }
+    final settings = ref.read(settingsProvider);
+    if (!settings.autoplayEnabled ||
+        snapshot.repeatMode != OrbituneRepeatMode.off) {
+      return;
+    }
+    final track = snapshot.currentTrack;
+    if (track == null || track.sourceType != TrackSourceType.youtubeMusic) {
+      return;
+    }
+    final remaining = snapshot.queue.length - 1 - snapshot.currentIndex;
+    if (remaining > 1) {
+      return;
+    }
+
+    _isFetchingAutoplay = true;
     try {
+      final connectivity = await ref
+          .read(networkConnectivityServiceProvider)
+          .checkStreamingAllowed(settings.streamingNetworkMode, isRemote: true);
+      if (connectivity.isFailure) {
+        return;
+      }
+
       final videoId = (track.externalId != null && track.externalId!.isNotEmpty)
           ? track.externalId!
           : track.id;
@@ -242,27 +302,73 @@ class PlayerNotifier extends Notifier<PlaybackStateSnapshot> {
           .read(youtubeMusicRepositoryProvider)
           .getRelatedSongs(videoId);
       if (relatedRes case Success<List<YtmDiscoveryItem>>(:final value)) {
-        final candidates = value
-            .where(
-              (YtmDiscoveryItem item) => item.isPlayable && item.id != track.id,
-            )
-            .take(10)
-            .toList(growable: false);
-        for (final item in candidates) {
-          if (state.currentTrack?.id != track.id) {
+        final latest = state;
+        final latestRemaining = latest.queue.length - 1 - latest.currentIndex;
+        if (latest.currentTrack?.id != track.id ||
+            latestRemaining > 1 ||
+            !ref.read(settingsProvider).autoplayEnabled ||
+            latest.repeatMode != OrbituneRepeatMode.off) {
+          return;
+        }
+
+        final existingIds = <String>{
+          ..._autoplayHistoryIds,
+          for (final t in latest.queue) ...<String>[
+            t.id,
+            if (t.externalId != null && t.externalId!.isNotEmpty) t.externalId!,
+          ],
+        };
+
+        final candidates = <YtmDiscoveryItem>[];
+        for (final item in value) {
+          if (!item.isPlayable || existingIds.contains(item.id)) {
+            continue;
+          }
+          final candidateTrack = item.toTrack();
+          final durMs = candidateTrack.durationMs;
+          if (durMs > 0 &&
+              (durMs < _autoplayMinDurationMs ||
+                  durMs > _autoplayMaxDurationMs)) {
+            continue;
+          }
+          existingIds.add(item.id);
+          candidates.add(item);
+          if (candidates.length >= _autoplayBatchSize) {
             break;
           }
-          await _handler.enqueueTrack(item.toTrack());
+        }
+
+        for (final item in candidates) {
+          if (state.currentTrack?.id != track.id ||
+              !ref.read(settingsProvider).autoplayEnabled ||
+              state.repeatMode != OrbituneRepeatMode.off) {
+            break;
+          }
+          await _handler.enqueueTrack(item.toTrack(), isAutoplay: true);
         }
       }
     } catch (_) {
-      // Best-effort Up Next seeding; ignore offline/repository errors.
+      // Best-effort autoplay seeding; ignore offline/repository errors.
+    } finally {
+      _isFetchingAutoplay = false;
     }
   }
 
   /// Plays [tracks] starting at [initialIndex].
-  Future<Result<void>> playQueue(List<Track> tracks, {int initialIndex = 0}) =>
-      _handler.playTracks(tracks, initialIndex: initialIndex, autoPlay: true);
+  Future<Result<void>> playQueue(
+    List<Track> tracks, {
+    int initialIndex = 0,
+  }) async {
+    final res = await _handler.playTracks(
+      tracks,
+      initialIndex: initialIndex,
+      autoPlay: true,
+    );
+    if (res.isSuccess) {
+      unawaited(_maybeSeedAutoplay(state));
+    }
+    return res;
+  }
 
   /// Toggles play/pause on the active track.
   Future<void> togglePlayPause() =>

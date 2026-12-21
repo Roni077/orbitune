@@ -2636,6 +2636,18 @@ abstract class AppLocalizations {
   /// **'Sleep timer active'**
   String get playerSleepActiveLabel;
 
+  /// No description provided for @settingsAutoplay.
+  ///
+  /// In en, this message translates to:
+  /// **'Autoplay similar songs'**
+  String get settingsAutoplay;
+
+  /// No description provided for @settingsAutoplaySubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically add related tracks when the queue is about to end'**
+  String get settingsAutoplaySubtitle;
+
   /// No description provided for @commonLoadMore.
   ///
   /// In en, this message translates to:

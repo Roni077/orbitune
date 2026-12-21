@@ -23,6 +23,7 @@ _AppSettings _$AppSettingsFromJson(Map<String, dynamic> json) => _AppSettings(
       (json['crossfadeSeconds'] as num?)?.toInt() ??
       AppConstants.defaultCrossfadeSeconds,
   gaplessPlayback: json['gaplessPlayback'] as bool? ?? true,
+  autoplayEnabled: json['autoplayEnabled'] as bool? ?? true,
   audioQuality:
       $enumDecodeNullable(
         _$AudioQualityPreferenceEnumMap,
@@ -83,6 +84,7 @@ Map<String, dynamic> _$AppSettingsToJson(_AppSettings instance) =>
       'onboardingCompleted': instance.onboardingCompleted,
       'crossfadeSeconds': instance.crossfadeSeconds,
       'gaplessPlayback': instance.gaplessPlayback,
+      'autoplayEnabled': instance.autoplayEnabled,
       'audioQuality': _$AudioQualityPreferenceEnumMap[instance.audioQuality]!,
       'playbackSpeed': instance.playbackSpeed,
       'equalizerEnabled': instance.equalizerEnabled,
@@ -106,17 +108,17 @@ Map<String, dynamic> _$AppSettingsToJson(_AppSettings instance) =>
       'hiddenHomeSections': instance.hiddenHomeSections,
     };
 
-const _$ThumbnailQualityPreferenceEnumMap = {
-  ThumbnailQualityPreference.low: 'low',
-  ThumbnailQualityPreference.medium: 'medium',
-  ThumbnailQualityPreference.high: 'high',
-};
-
 const _$AppThemeModeEnumMap = {
   AppThemeMode.system: 'system',
   AppThemeMode.light: 'light',
   AppThemeMode.dark: 'dark',
   AppThemeMode.amoled: 'amoled',
+};
+
+const _$ThumbnailQualityPreferenceEnumMap = {
+  ThumbnailQualityPreference.low: 'low',
+  ThumbnailQualityPreference.medium: 'medium',
+  ThumbnailQualityPreference.high: 'high',
 };
 
 const _$AudioQualityPreferenceEnumMap = {

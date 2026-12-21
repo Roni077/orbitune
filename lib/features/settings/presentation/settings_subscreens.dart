@@ -403,6 +403,20 @@ class SettingsPlaybackScreen extends ConsumerWidget {
               },
             ),
             const Divider(height: 1),
+            SwitchListTile(
+              key: const ValueKey<String>('setting_autoplay'),
+              secondary: const Icon(Icons.auto_awesome_motion_rounded),
+              title: Text(l10n.settingsAutoplay),
+              subtitle: Text(l10n.settingsAutoplaySubtitle),
+              value: settings.autoplayEnabled,
+              onChanged: (bool value) {
+                HapticFeedback.lightImpact();
+                notifier.updateSettings(
+                  (AppSettings s) => s.copyWith(autoplayEnabled: value),
+                );
+              },
+            ),
+            const Divider(height: 1),
             Padding(
               padding: const EdgeInsets.fromLTRB(
                 OrbituneSpacing.lg,

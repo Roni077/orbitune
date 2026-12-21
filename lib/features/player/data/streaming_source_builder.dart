@@ -20,8 +20,8 @@ final class StreamingSourceBuilder {
         androidLoadControl: AndroidLoadControl(
           minBufferDuration: Duration(seconds: 15),
           maxBufferDuration: Duration(seconds: 30),
-          bufferForPlaybackDuration: Duration(milliseconds: 1000),
-          bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 2000),
+          bufferForPlaybackDuration: Duration(milliseconds: 500),
+          bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 1500),
         ),
         darwinLoadControl: DarwinLoadControl(
           preferredForwardBufferDuration: Duration(seconds: 15),
@@ -30,9 +30,9 @@ final class StreamingSourceBuilder {
       BufferProfile.balanced => const AudioLoadConfiguration(
         androidLoadControl: AndroidLoadControl(
           minBufferDuration: Duration(seconds: 30),
-          maxBufferDuration: Duration(seconds: 50),
-          bufferForPlaybackDuration: Duration(milliseconds: 2500),
-          bufferForPlaybackAfterRebufferDuration: Duration(seconds: 5),
+          maxBufferDuration: Duration(seconds: 60),
+          bufferForPlaybackDuration: Duration(milliseconds: 1000),
+          bufferForPlaybackAfterRebufferDuration: Duration(seconds: 3),
         ),
         darwinLoadControl: DarwinLoadControl(
           preferredForwardBufferDuration: Duration(seconds: 30),

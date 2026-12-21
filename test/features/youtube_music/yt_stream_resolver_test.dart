@@ -53,13 +53,13 @@ void main() {
               ?.toString();
           attemptedClients.add(name ?? 'unknown');
 
-          if (name == 'ANDROID_VR') {
+          if (name == 'VISIONOS') {
             throw YoutubeExplodeException('HTTP 403 Forbidden');
           }
-          if (name == 'TVHTML5') {
+          if (name == 'ANDROID') {
             return const <YtAudioCandidate>[];
           }
-          if (name == 'ANDROID') {
+          if (name == 'TVHTML5') {
             return <YtAudioCandidate>[
               YtAudioCandidate(
                 uri: Uri.parse(
@@ -92,12 +92,12 @@ void main() {
           quality: AudioQualityPreference.high,
         );
         expect(highRes.isSuccess, isTrue);
-        expect(highRes.valueOrNull!.clientName, 'androidSdkless');
+        expect(highRes.valueOrNull!.clientName, 'tv');
         expect(highRes.valueOrNull!.bitrateKbps, 192);
         expect(highRes.valueOrNull!.codec, AudioCodec.ogg);
         expect(
           attemptedClients,
-          equals(<String>['ANDROID_VR', 'TVHTML5', 'ANDROID']),
+          equals(<String>['VISIONOS', 'ANDROID', 'TVHTML5']),
         );
 
         // Cached hit skips client calls until near expiry.
@@ -185,16 +185,16 @@ void main() {
               'unknown';
           attemptedClients.add(name);
 
-          if (name == 'ANDROID_VR') {
+          if (name == 'VISIONOS') {
             throw VideoUnplayableException('Sign in to confirm your age');
+          }
+          if (name == 'ANDROID') {
+            throw VideoUnavailableException('Unavailable on this client');
           }
           if (name == 'TVHTML5') {
             throw VideoUnplayableException(
               'The uploader has not made this video available in your country.',
             );
-          }
-          if (name == 'ANDROID') {
-            throw VideoUnavailableException('Unavailable on this client');
           }
           if (name == 'IOS') {
             return <YtAudioCandidate>[
@@ -222,7 +222,7 @@ void main() {
         expect(res.valueOrNull!.clientName, 'ios');
         expect(
           attemptedClients,
-          equals(<String>['ANDROID_VR', 'TVHTML5', 'ANDROID', 'IOS']),
+          equals(<String>['VISIONOS', 'ANDROID', 'TVHTML5', 'IOS']),
         );
       },
     );
@@ -304,10 +304,10 @@ void main() {
           final name =
               client.payload['context']?['client']?['clientName']?.toString() ??
               'unknown';
-          if (name == 'ANDROID_VR') {
+          if (name == 'VISIONOS') {
             return <YtAudioCandidate>[
               YtAudioCandidate(
-                uri: Uri.parse('https://audio.example.com/vr_opus.webm'),
+                uri: Uri.parse('https://audio.example.com/vision_opus.webm'),
                 codec: AudioCodec.ogg,
                 bitrateKbps: 160,
                 contentLength: 4342291,
@@ -316,7 +316,7 @@ void main() {
                 durationMs: 245000,
               ),
               YtAudioCandidate(
-                uri: Uri.parse('https://audio.example.com/vr_aac.m4a'),
+                uri: Uri.parse('https://audio.example.com/vision_aac.m4a'),
                 codec: AudioCodec.aac,
                 bitrateKbps: 128,
                 contentLength: 4120243,
@@ -353,16 +353,16 @@ void main() {
           quality: AudioQualityPreference.high,
         );
         expect(first.isSuccess, isTrue);
-        expect(first.valueOrNull!.clientName, 'androidVr');
+        expect(first.valueOrNull!.clientName, 'visionOs');
         expect(first.valueOrNull!.codec, AudioCodec.ogg);
         expect(first.valueOrNull!.artist, 'Anupam Roy');
         expect(first.valueOrNull!.durationMs, 245000);
         expect(first.valueOrNull!.contentLength, 4342291);
 
-        // Report failure on androidVr + ogg -> rotates to androidSdkless + aac.
+        // Report failure on visionOs + ogg -> rotates to android + aac.
         resolver.reportFailure(
           'vid_rotate',
-          clientName: 'androidVr',
+          clientName: 'visionOs',
           codec: AudioCodec.ogg,
         );
         final rotated = await resolver.resolvePlayableStream(
@@ -371,7 +371,7 @@ void main() {
           forceRefresh: true,
         );
         expect(rotated.isSuccess, isTrue);
-        expect(rotated.valueOrNull!.clientName, 'androidSdkless');
+        expect(rotated.valueOrNull!.clientName, 'android');
         expect(rotated.valueOrNull!.codec, AudioCodec.aac);
       },
     );

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,6 +54,7 @@ class FakeAudioEnginePlayer implements AudioEnginePlayer {
   double? lastLoudnessGainDb;
   bool? lastFallbackEqEnabled;
   List<double> lastFallbackEqBands = const <double>[];
+  Future<void> Function()? onPlayFuture;
 
   void emitPosition(Duration pos) {
     _position = pos;
@@ -190,6 +192,10 @@ class FakeAudioEnginePlayer implements AudioEnginePlayer {
         processingState: EngineProcessingState.ready,
       ),
     );
+    final custom = onPlayFuture;
+    if (custom != null) {
+      await custom();
+    }
   }
 
   @override
@@ -381,7 +387,8 @@ void main() {
 
         await engine.setShuffleEnabled(true);
         await engine.setRepeatMode(OrbituneRepeatMode.all);
-        expect(players[0].shuffleEnabled, isTrue);
+        expect(engine.state.shuffleEnabled, isTrue);
+        expect(players[0].shuffleEnabled, isFalse);
         expect(players[0].loopMode, EngineLoopMode.all);
 
         const extra = Track(
@@ -595,7 +602,318 @@ void main() {
         expect(reportedFailures.first.codec, AudioCodec.ogg);
       },
     );
+
+    test(
+      'setQueue does not block on non-completing play() future and still records & pre-resolves',
+      () async {
+        final players = <FakeAudioEnginePlayer>[];
+        final recorded = <String>[];
+        final resolvedIds = <String>[];
+        final playGate = Completer<void>();
+
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            resolvedIds.add(track.id);
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.mp3'),
+                codec: AudioCodec.mp3,
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: AppLogger()),
+          ),
+          logger: AppLogger(),
+          onTrackPlayRecorded:
+              (
+                Track t, {
+                required int durationPlayedMs,
+                required bool completed,
+              }) async {
+                recorded.add(t.id);
+              },
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer()
+              ..onPlayFuture = () => playGate.future;
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(() async {
+          if (!playGate.isCompleted) {
+            playGate.complete();
+          }
+          await engine.dispose();
+        });
+
+        final res = await engine
+            .setQueue(const <Track>[
+              Track(
+                id: 'yt_1',
+                sourceType: TrackSourceType.youtubeMusic,
+                title: 'YT One',
+                artist: 'Artist 1',
+              ),
+              Track(
+                id: 'yt_2',
+                sourceType: TrackSourceType.youtubeMusic,
+                title: 'YT Two',
+                artist: 'Artist 2',
+              ),
+            ], initialIndex: 0)
+            .timeout(const Duration(seconds: 2));
+
+        expect(res.isSuccess, isTrue);
+        expect(recorded, contains('yt_1'));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(resolvedIds, containsAll(<String>['yt_1', 'yt_2']));
+      },
+    );
+
+    test(
+      'playNext and addToQueue return immediately without awaiting slow stream resolution',
+      () async {
+        final players = <FakeAudioEnginePlayer>[];
+        final resolveGate = Completer<void>();
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            if (track.id == 'yt_slow' || track.id == 'yt_tail') {
+              await resolveGate.future;
+            }
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.mp3'),
+                codec: AudioCodec.mp3,
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: AppLogger()),
+          ),
+          logger: AppLogger(),
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(() async {
+          if (!resolveGate.isCompleted) {
+            resolveGate.complete();
+          }
+          await engine.dispose();
+        });
+
+        await engine.setQueue(sampleTracks().take(1).toList());
+        await engine
+            .playNext(
+              const Track(
+                id: 'yt_slow',
+                sourceType: TrackSourceType.youtubeMusic,
+                title: 'Slow Next',
+                artist: 'Artist',
+              ),
+            )
+            .timeout(const Duration(seconds: 1));
+        await engine
+            .addToQueue(
+              const Track(
+                id: 'yt_tail',
+                sourceType: TrackSourceType.youtubeMusic,
+                title: 'Slow Tail',
+                artist: 'Artist',
+              ),
+            )
+            .timeout(const Duration(seconds: 1));
+
+        expect(engine.state.queue.map((Track t) => t.id), <String>[
+          't1',
+          'yt_slow',
+          'yt_tail',
+        ]);
+        expect(players[0].loadedSources.length, 3);
+        resolveGate.complete();
+      },
+    );
+
+    test(
+      'routes premature EOF (position far before duration) to reconnect recovery instead of completion',
+      () async {
+        final players = <FakeAudioEnginePlayer>[];
+        final engine = createEngine(createdPlayers: players);
+        addTearDown(engine.dispose);
+
+        await engine.setQueue(sampleTracks().take(2).toList(), initialIndex: 0);
+        players[0].emitPosition(const Duration(seconds: 5));
+        await Future<void>.delayed(Duration.zero);
+
+        players[0].emitCompleted();
+        await engine.stateStream
+            .firstWhere((PlaybackStateSnapshot s) => s.isReconnecting)
+            .timeout(const Duration(seconds: 2));
+
+        expect(engine.state.currentIndex, 0);
+        expect(engine.state.status, isNot(PlayerStatus.completed));
+      },
+    );
+
+    test(
+      'preloads next track onto standby player in crossfade mode and reuses it on skip',
+      () async {
+        final players = <FakeAudioEnginePlayer>[];
+        var resolveCallsForT2 = 0;
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            if (track.id == 't2') {
+              resolveCallsForT2++;
+            }
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.mp3'),
+                codec: AudioCodec.mp3,
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: AppLogger()),
+          ),
+          logger: AppLogger(),
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        await engine.applySettings(
+          crossfadeSeconds: 2,
+          gaplessPlayback: true,
+          audioQuality: AudioQualityPreference.high,
+          playbackSpeed: 1.0,
+          networkMode: StreamingNetworkMode.all,
+          bufferProfile: BufferProfile.balanced,
+          maxCacheSizeMb: 0,
+        );
+
+        await engine.setQueue(sampleTracks().take(2).toList(), initialIndex: 0);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(resolveCallsForT2, 1);
+        expect(players[1].loadedSources.length, 1);
+
+        await engine.skipToNext();
+        expect(engine.state.currentIndex, 1);
+        expect(players[1].playing, isTrue);
+        expect(resolveCallsForT2, 1);
+      },
+    );
+
+    test(
+      'permutes visible queue on shuffle, restores original order on unshuffle, and anchors manual playNext',
+      () async {
+        final players = <FakeAudioEnginePlayer>[];
+        final tracks = <Track>[
+          for (var i = 1; i <= 5; i++)
+            Track(
+              id: 't$i',
+              sourceType: TrackSourceType.directUrl,
+              title: 'Track $i',
+              artist: 'Artist $i',
+              durationMs: 60000,
+              streamUri: 'https://example.com/$i.mp3',
+            ),
+        ];
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.mp3'),
+                codec: AudioCodec.mp3,
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: AppLogger()),
+          ),
+          logger: AppLogger(),
+          random: Random(42),
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        await engine.setQueue(tracks, initialIndex: 1);
+        expect(engine.state.currentTrack?.id, 't2');
+
+        await engine.setShuffleEnabled(true);
+        expect(engine.state.currentIndex, 0);
+        expect(engine.state.currentTrack?.id, 't2');
+        expect(engine.state.queue.length, 5);
+        expect(
+          engine.state.queue.map((Track t) => t.id).toSet(),
+          equals(<String>{'t1', 't2', 't3', 't4', 't5'}),
+        );
+        expect(players[0].shuffleEnabled, isFalse);
+
+        // Moving an existing queued track with playNext does not duplicate it.
+        await engine.playNext(tracks[4]); // t5
+        expect(engine.state.queue.length, 5);
+        expect(engine.state.queue[1].id, 't5');
+
+        // Turn shuffle off: original order restored, t5 anchored right after t2.
+        await engine.setShuffleEnabled(false);
+        expect(engine.state.currentTrack?.id, 't2');
+        expect(
+          engine.state.queue.map((Track t) => t.id).toList(),
+          equals(<String>['t1', 't2', 't5', 't3', 't4']),
+        );
+      },
+    );
   });
+}
+
+final class _CallbackResolver implements TrackStreamResolver {
+  _CallbackResolver(this._fn);
+
+  final Future<Result<ResolvedTrackSource>> Function(
+    Track track,
+    bool forceRefresh,
+  )
+  _fn;
+
+  @override
+  void invalidate(String trackId) {}
+
+  @override
+  void reportStreamFailure(
+    String trackId, {
+    String? clientName,
+    AudioCodec? codec,
+  }) {}
+
+  @override
+  Future<Result<ResolvedTrackSource>> resolve(
+    Track track, {
+    required AudioQualityPreference quality,
+    required StreamingNetworkMode networkMode,
+    bool forceRefresh = false,
+  }) => _fn(track, forceRefresh);
 }
 
 final class _EnrichingTrackingResolver implements TrackStreamResolver {

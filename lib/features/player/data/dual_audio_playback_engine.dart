@@ -42,6 +42,7 @@ final class DualAudioPlaybackEngine {
     this._crossfadeTickInterval = const Duration(milliseconds: 50),
     this.onTrackPlayRecorded,
     this.onTrackPlayQualified,
+    Random? random,
   }) : _playerFactory =
            playerFactory ??
            ((BufferProfile profile) =>
@@ -51,7 +52,8 @@ final class DualAudioPlaybackEngine {
            ((int attempt) => Duration(seconds: 1 << (attempt - 1))),
        _crossfadeDurationBuilder =
            crossfadeDurationBuilder ??
-           ((int seconds) => Duration(seconds: seconds)) {
+           ((int seconds) => Duration(seconds: seconds)),
+       _random = random ?? Random() {
     _initPlayers();
   }
 
@@ -92,6 +94,10 @@ final class DualAudioPlaybackEngine {
   String? _playCountQualifiedTrackId;
   final Set<int> _unresolvedGaplessIndices = <int>{};
   final List<AudioSource> _gaplessSources = <AudioSource>[];
+  List<Track>? _unshuffledQueue;
+  final Set<String> _manualQueueIds = <String>{};
+  String? _standbyPreloadedTrackId;
+  bool _standbyPreloaded = false;
   final Map<String, ({String? clientName, AudioCodec codec})>
   _lastResolvedMeta = <String, ({String? clientName, AudioCodec codec})>{};
 
@@ -99,7 +105,7 @@ final class DualAudioPlaybackEngine {
   StreamingNetworkMode _networkMode = StreamingNetworkMode.all;
   BufferProfile _bufferProfile = BufferProfile.balanced;
   int _maxCacheSizeMb = AppConstants.defaultMaxCacheSizeMb;
-  final Random _random = Random();
+  final Random _random;
 
   /// Reactive stream of [PlaybackStateSnapshot]s.
   ValueStream<PlaybackStateSnapshot> get stateStream => _stateSubject.stream;
@@ -294,13 +300,30 @@ final class DualAudioPlaybackEngine {
     final safeIndex = initialIndex.clamp(0, tracks.length - 1);
     final generation = ++_loadGeneration;
     _unresolvedGaplessIndices.clear();
+    _manualQueueIds.clear();
+    _clearStandbyPreloadMarker();
+
+    List<Track> effectiveTracks;
+    int effectiveIndex;
+    if (state.shuffleEnabled && tracks.length > 1) {
+      _unshuffledQueue = List<Track>.of(tracks);
+      final current = tracks[safeIndex];
+      final rest = List<Track>.of(tracks)..removeAt(safeIndex);
+      rest.shuffle(_random);
+      effectiveTracks = List<Track>.unmodifiable(<Track>[current, ...rest]);
+      effectiveIndex = 0;
+    } else {
+      _unshuffledQueue = null;
+      effectiveTracks = List<Track>.unmodifiable(tracks);
+      effectiveIndex = safeIndex;
+    }
 
     _emit(
       state.copyWith(
-        queue: List<Track>.unmodifiable(tracks),
-        currentIndex: safeIndex,
+        queue: effectiveTracks,
+        currentIndex: effectiveIndex,
         position: initialPosition,
-        duration: tracks[safeIndex].duration,
+        duration: effectiveTracks[effectiveIndex].duration,
         playing: false,
         status: PlayerStatus.loading,
         activeFailure: null,
@@ -311,8 +334,8 @@ final class DualAudioPlaybackEngine {
     );
 
     final result = await _loadCurrentMode(
-      tracks: tracks,
-      targetIndex: safeIndex,
+      tracks: effectiveTracks,
+      targetIndex: effectiveIndex,
       initialPosition: initialPosition,
       generation: generation,
       autoPlay: autoPlay,
@@ -320,7 +343,7 @@ final class DualAudioPlaybackEngine {
 
     if (result.isSuccess && autoPlay) {
       await _recordPlayIfNeeded(
-        tracks[safeIndex],
+        effectiveTracks[effectiveIndex],
         completed: false,
         durationPlayedMs: initialPosition.inMilliseconds,
       );
@@ -437,7 +460,9 @@ final class DualAudioPlaybackEngine {
         await _activePlayer.setVolume(_ducked ? 0.25 : 1.0);
         await _activePlayer.setSpeed(state.speed);
         await _activePlayer.setLoopMode(_toEngineLoopMode(state.repeatMode));
-        await _activePlayer.setShuffleModeEnabled(state.shuffleEnabled);
+        // Orbitune permutes the queue list itself when shuffle is active so
+        // visible queue order always matches playback order.
+        await _activePlayer.setShuffleModeEnabled(false);
         final duration = await _activePlayer.setAudioSources(
           sources,
           initialIndex: targetIndex,
@@ -457,7 +482,7 @@ final class DualAudioPlaybackEngine {
           ),
         );
         if (autoPlay) {
-          await _activePlayer.play();
+          _startPlaybackFireAndForget(generation: generation);
         }
         if (_unresolvedGaplessIndices.isNotEmpty) {
           unawaited(
@@ -529,7 +554,8 @@ final class DualAudioPlaybackEngine {
             ),
           );
           if (autoPlay) {
-            await _activePlayer.play();
+            _startPlaybackFireAndForget(generation: generation);
+            unawaited(_preloadStandbyNext(generation: generation));
           }
           return const Result.success(null);
         } catch (error, stack) {
@@ -593,10 +619,11 @@ final class DualAudioPlaybackEngine {
         if (_isDisposed || generation != _loadGeneration) {
           return const Result.success(null);
         }
-        _unresolvedGaplessIndices.remove(index);
-        if (index >= 0 && index < _gaplessSources.length) {
-          _gaplessSources[index] = source;
+        if (index < 0 || index >= _gaplessSources.length) {
+          return const Result.success(null);
         }
+        _unresolvedGaplessIndices.remove(index);
+        _gaplessSources[index] = source;
         await _activePlayer.removeAudioSourceAt(index);
         await _activePlayer.insertAudioSource(index, source);
         return const Result.success(null);
@@ -627,6 +654,142 @@ final class DualAudioPlaybackEngine {
     }
   }
 
+  /// Starts playback without awaiting `just_audio`'s `play()` future, which
+  /// only completes on pause/stop/EOF on real devices.
+  void _startPlaybackFireAndForget({int? generation}) {
+    final activeGeneration = generation ?? _loadGeneration;
+    unawaited(
+      _activePlayer.play().catchError((Object error, StackTrace stack) {
+        if (_isDisposed || activeGeneration != _loadGeneration) {
+          return;
+        }
+        unawaited(_handlePlaybackError(error));
+      }),
+    );
+  }
+
+  AudioSource _placeholderAudioSource(Track track) => AudioSource.uri(
+    Uri.parse('https://invalid.orbitune.local/track'),
+    tag: track.toMediaItem(),
+  );
+
+  void _shiftUnresolvedOnInsert(int insertAt) {
+    if (_unresolvedGaplessIndices.isEmpty) {
+      return;
+    }
+    final shifted = <int>{
+      for (final idx in _unresolvedGaplessIndices)
+        idx >= insertAt ? idx + 1 : idx,
+    };
+    _unresolvedGaplessIndices
+      ..clear()
+      ..addAll(shifted);
+  }
+
+  void _shiftUnresolvedOnRemove(int removedAt) {
+    if (_unresolvedGaplessIndices.isEmpty) {
+      return;
+    }
+    final shifted = <int>{
+      for (final idx in _unresolvedGaplessIndices)
+        if (idx < removedAt) idx else if (idx > removedAt) idx - 1,
+    };
+    _unresolvedGaplessIndices
+      ..clear()
+      ..addAll(shifted);
+  }
+
+  void _shiftUnresolvedOnMove(int oldIndex, int newIndex) {
+    if (_unresolvedGaplessIndices.isEmpty || oldIndex == newIndex) {
+      return;
+    }
+    final shifted = <int>{};
+    for (final idx in _unresolvedGaplessIndices) {
+      if (idx == oldIndex) {
+        shifted.add(newIndex);
+      } else if (oldIndex < idx && newIndex >= idx) {
+        shifted.add(idx - 1);
+      } else if (oldIndex > idx && newIndex <= idx) {
+        shifted.add(idx + 1);
+      } else {
+        shifted.add(idx);
+      }
+    }
+    _unresolvedGaplessIndices
+      ..clear()
+      ..addAll(shifted);
+  }
+
+  void _clearStandbyPreloadMarker() {
+    _standbyPreloaded = false;
+    _standbyPreloadedTrackId = null;
+  }
+
+  /// Resolves and loads the next track onto the standby player (muted) when in
+  /// crossfade/single-source mode so skips and crossfades start instantaneously.
+  Future<void> _preloadStandbyNext({required int generation}) async {
+    if (_isDisposed ||
+        generation != _loadGeneration ||
+        _usesSingleGaplessQueue ||
+        _isCrossfading) {
+      return;
+    }
+    final current = state.currentTrack;
+    if (current == null || current.isLiveStream) {
+      return;
+    }
+    final nextIndex = _computeNextIndex(ignoreRepeatOne: false);
+    if (nextIndex == null || nextIndex == state.currentIndex) {
+      return;
+    }
+    final nextTrack = state.queue[nextIndex];
+    if (_standbyPreloaded && _standbyPreloadedTrackId == nextTrack.id) {
+      return;
+    }
+
+    final resolved = await _resolveWithTimeout(nextTrack);
+    if (_isDisposed ||
+        generation != _loadGeneration ||
+        _usesSingleGaplessQueue ||
+        _isCrossfading) {
+      return;
+    }
+    final currentNextIndex = _computeNextIndex(ignoreRepeatOne: false);
+    if (currentNextIndex == null ||
+        currentNextIndex >= state.queue.length ||
+        state.queue[currentNextIndex].id != nextTrack.id) {
+      return;
+    }
+    if (resolved case Success<ResolvedTrackSource>(:final value)) {
+      try {
+        final enriched = _applyResolvedMetadata(
+          nextTrack,
+          value,
+          queueIndex: currentNextIndex,
+        );
+        final source = await _sourceBuilder.buildAudioSource(
+          track: enriched,
+          resolved: value,
+          maxCacheSizeMb: _maxCacheSizeMb,
+        );
+        if (_isDisposed || generation != _loadGeneration || _isCrossfading) {
+          return;
+        }
+        await _standbyPlayer.setVolume(0.0);
+        await _standbyPlayer.setSpeed(state.speed);
+        await _standbyPlayer.setAudioSources(
+          <AudioSource>[source],
+          initialIndex: 0,
+          initialPosition: Duration.zero,
+        );
+        _standbyPreloaded = true;
+        _standbyPreloadedTrackId = nextTrack.id;
+      } catch (_) {
+        _clearStandbyPreloadMarker();
+      }
+    }
+  }
+
   /// Starts or resumes playback.
   Future<void> play() async {
     if (state.queue.isEmpty) {
@@ -640,7 +803,7 @@ final class DualAudioPlaybackEngine {
       await skipToIndex(0);
       return;
     }
-    await _activePlayer.play();
+    _startPlaybackFireAndForget();
   }
 
   /// Pauses active playback (cancelling any running crossfade cleanly).
@@ -654,6 +817,7 @@ final class DualAudioPlaybackEngine {
   /// Stops playback and resets position to zero while keeping the queue loaded.
   Future<void> stop() async {
     await _cancelCrossfade();
+    _clearStandbyPreloadMarker();
     await _activePlayer.stop();
     await _standbyPlayer.stop();
     await _standbyPlayer.clearAudioSources();
@@ -666,6 +830,7 @@ final class DualAudioPlaybackEngine {
     if (_isDisposed || _isCrossfading || state.playing) {
       return;
     }
+    _clearStandbyPreloadMarker();
     await _standbyPlayer.stop();
     await _standbyPlayer.clearAudioSources();
   }
@@ -786,7 +951,47 @@ final class DualAudioPlaybackEngine {
       }
       await _activePlayer.seek(initialPosition, index: index);
       if (autoPlay && !state.playing) {
-        await _activePlayer.play();
+        _startPlaybackFireAndForget(generation: generation);
+      }
+      await _recordPlayIfNeeded(target, completed: false);
+      return const Result.success(null);
+    }
+
+    // Reuse preloaded standby player in single/crossfade mode when skipping to
+    // the already-buffered next track.
+    if (_standbyPreloaded &&
+        _standbyPreloadedTrackId == target.id &&
+        state.status != PlayerStatus.error) {
+      final generation = ++_loadGeneration;
+      final outgoing = _activePlayer;
+      final incoming = _standbyPlayer;
+      _clearStandbyPreloadMarker();
+      _primaryIsActive = !_primaryIsActive;
+      await incoming.setVolume(_ducked ? 0.25 : 1.0);
+      await incoming.setSpeed(state.speed);
+      await incoming.setLoopMode(
+        state.repeatMode == OrbituneRepeatMode.one
+            ? EngineLoopMode.one
+            : EngineLoopMode.off,
+      );
+      if (initialPosition > Duration.zero) {
+        await incoming.seek(initialPosition);
+      }
+      unawaited(outgoing.pause());
+      unawaited(outgoing.clearAudioSources());
+      _emit(
+        state.copyWith(
+          currentIndex: index,
+          position: initialPosition,
+          duration: incoming.duration ?? target.duration,
+          status: PlayerStatus.ready,
+          activeFailure: null,
+          liveStreamTitle: null,
+        ),
+      );
+      if (autoPlay) {
+        _startPlaybackFireAndForget(generation: generation);
+        unawaited(_preloadStandbyNext(generation: generation));
       }
       await _recordPlayIfNeeded(target, completed: false);
       return const Result.success(null);
@@ -817,11 +1022,121 @@ final class DualAudioPlaybackEngine {
     return res;
   }
 
-  /// Toggles shuffle mode.
+  /// Toggles shuffle mode by permuting the visible queue itself (current
+  /// track first, unplayed manual `playNext` items next, remaining tracks
+  /// shuffled) and restoring the original order when disabled.
   Future<void> setShuffleEnabled(bool enabled) async {
-    _emit(state.copyWith(shuffleEnabled: enabled));
+    final wasEnabled = state.shuffleEnabled;
+    if (enabled == wasEnabled) {
+      return;
+    }
+
+    if (state.queue.length < 2 ||
+        state.currentIndex < 0 ||
+        state.currentIndex >= state.queue.length) {
+      if (!enabled) {
+        _unshuffledQueue = null;
+      } else {
+        _unshuffledQueue = List<Track>.of(state.queue);
+      }
+      _emit(state.copyWith(shuffleEnabled: enabled));
+      return;
+    }
+
+    final oldQueue = state.queue;
+    final current = oldQueue[state.currentIndex];
+    final unplayedManual = <Track>[
+      for (var i = state.currentIndex + 1; i < oldQueue.length; i++)
+        if (_manualQueueIds.contains(oldQueue[i].id)) oldQueue[i],
+    ];
+    final unplayedManualIds = unplayedManual.map((Track t) => t.id).toSet();
+
+    late final List<Track> nextQueue;
+    late final int nextCurrentIndex;
+
+    if (enabled) {
+      _unshuffledQueue = List<Track>.of(oldQueue);
+      final rest = <Track>[];
+      for (var i = 0; i < oldQueue.length; i++) {
+        if (i == state.currentIndex) continue;
+        final item = oldQueue[i];
+        if (unplayedManualIds.contains(item.id)) continue;
+        rest.add(item);
+      }
+      rest.shuffle(_random);
+      nextQueue = <Track>[current, ...unplayedManual, ...rest];
+      nextCurrentIndex = 0;
+    } else {
+      final original = _unshuffledQueue;
+      _unshuffledQueue = null;
+      if (original == null || original.isEmpty) {
+        _emit(state.copyWith(shuffleEnabled: false));
+        return;
+      }
+      final available = List<Track>.of(oldQueue);
+      final restored = <Track>[];
+      for (final orig in original) {
+        if (unplayedManualIds.contains(orig.id)) continue;
+        final matchIdx = available.indexWhere((Track t) => t.id == orig.id);
+        if (matchIdx != -1) {
+          restored.add(available.removeAt(matchIdx));
+        }
+      }
+      // Append any non-manual tracks added while shuffle was enabled.
+      for (final leftover in available) {
+        if (!unplayedManualIds.contains(leftover.id)) {
+          restored.add(leftover);
+        }
+      }
+      var curIdx = restored.indexWhere((Track t) => t.id == current.id);
+      if (curIdx == -1) {
+        restored.insert(0, current);
+        curIdx = 0;
+      }
+      if (unplayedManual.isNotEmpty) {
+        restored.insertAll(curIdx + 1, unplayedManual);
+      }
+      nextQueue = restored;
+      nextCurrentIndex = curIdx;
+    }
+
+    _emit(
+      state.copyWith(
+        queue: List<Track>.unmodifiable(nextQueue),
+        currentIndex: nextCurrentIndex,
+        shuffleEnabled: enabled,
+      ),
+    );
+
     if (_usesSingleGaplessQueue) {
-      await _activePlayer.setShuffleModeEnabled(enabled);
+      await _activePlayer.setShuffleModeEnabled(false);
+      await _syncGaplessSourcesToOrder(oldQueue, nextQueue);
+    } else {
+      _clearStandbyPreloadMarker();
+      unawaited(_preloadStandbyNext(generation: _loadGeneration));
+    }
+  }
+
+  Future<void> _syncGaplessSourcesToOrder(
+    List<Track> oldQueue,
+    List<Track> newQueue,
+  ) async {
+    if (oldQueue.length != newQueue.length ||
+        _gaplessSources.length != oldQueue.length) {
+      return;
+    }
+    final working = List<Track>.of(oldQueue);
+    for (var target = 0; target < newQueue.length; target++) {
+      final wantedId = newQueue[target].id;
+      if (working[target].id == wantedId) continue;
+      final found = working.indexWhere((Track t) => t.id == wantedId, target);
+      if (found == -1 || found == target) continue;
+      final movedTrack = working.removeAt(found);
+      working.insert(target, movedTrack);
+      final movedSource = _gaplessSources.removeAt(found);
+      _gaplessSources.insert(target, movedSource);
+      _shiftUnresolvedOnMove(found, target);
+      await _activePlayer.moveAudioSource(found, target);
     }
   }
 
@@ -847,51 +1162,111 @@ final class DualAudioPlaybackEngine {
   }
 
   /// Inserts [track] immediately after the currently playing track (or starts
-  /// playback if the queue is empty).
+  /// playback if the queue is empty) without blocking on stream resolution.
+  ///
+  /// If an unplayed or already-queued copy of [track] exists at another
+  /// index, it is moved immediately after the current track instead of
+  /// duplicating it.
   Future<Result<void>> playNext(Track track) async {
     if (state.queue.isEmpty) {
       return playTrack(track);
     }
+    final existingIdx = state.queue.indexWhere((Track t) => t.id == track.id);
+    if (existingIdx == state.currentIndex) {
+      return const Result.success(null);
+    }
+
+    _manualQueueIds.add(track.id);
+
+    if (existingIdx != -1) {
+      final targetIndex = existingIdx < state.currentIndex
+          ? state.currentIndex
+          : (state.currentIndex + 1).clamp(0, state.queue.length - 1);
+      await reorderQueue(existingIdx, targetIndex);
+      if (_unshuffledQueue != null) {
+        _insertPlayNextIntoUnshuffled(track);
+      }
+      return const Result.success(null);
+    }
+
     final insertAt = (state.currentIndex + 1).clamp(0, state.queue.length);
     final updated = List<Track>.of(state.queue)..insert(insertAt, track);
     _emit(state.copyWith(queue: List<Track>.unmodifiable(updated)));
+    if (_unshuffledQueue != null) {
+      _insertPlayNextIntoUnshuffled(track);
+    }
 
     if (_usesSingleGaplessQueue) {
-      final resolved = await _resolveWithTimeout(track);
-      if (resolved case Success<ResolvedTrackSource>(:final value)) {
-        final source = await _sourceBuilder.buildAudioSource(
-          track: track,
-          resolved: value,
-          maxCacheSizeMb: _maxCacheSizeMb,
-        );
-        if (insertAt <= _gaplessSources.length) {
-          _gaplessSources.insert(insertAt, source);
-        }
-        await _activePlayer.insertAudioSource(insertAt, source);
+      _shiftUnresolvedOnInsert(insertAt);
+      _unresolvedGaplessIndices.add(insertAt);
+      final placeholder = _placeholderAudioSource(track);
+      if (insertAt <= _gaplessSources.length) {
+        _gaplessSources.insert(insertAt, placeholder);
+      } else {
+        _gaplessSources.add(placeholder);
       }
+      if (state.status != PlayerStatus.loading) {
+        await _activePlayer.insertAudioSource(insertAt, placeholder);
+        unawaited(
+          _preResolveNextGaplessSources(
+            generation: _loadGeneration,
+            aroundIndex: state.currentIndex,
+          ),
+        );
+      }
+    } else {
+      _clearStandbyPreloadMarker();
+      unawaited(_preloadStandbyNext(generation: _loadGeneration));
     }
     return const Result.success(null);
   }
 
-  /// Appends [track] to the end of the queue (or starts playback if empty).
-  Future<Result<void>> addToQueue(Track track) async {
+  void _insertPlayNextIntoUnshuffled(Track track) {
+    final original = _unshuffledQueue;
+    if (original == null) return;
+    final currentId = state.currentTrack?.id;
+    original.removeWhere((Track t) => t.id == track.id && t.id != currentId);
+    final anchor = currentId == null
+        ? -1
+        : original.indexWhere((Track t) => t.id == currentId);
+    final insertAt = anchor == -1 ? original.length : anchor + 1;
+    original.insert(insertAt, track);
+  }
+
+  /// Appends [track] to the end of the queue (or starts playback if empty)
+  /// without blocking on stream resolution.
+  Future<Result<void>> addToQueue(
+    Track track, {
+    bool isAutoplay = false,
+  }) async {
     if (state.queue.isEmpty) {
       return playTrack(track);
     }
+    if (!isAutoplay) {
+      _manualQueueIds.add(track.id);
+    }
+    final insertAt = state.queue.length;
     final updated = List<Track>.of(state.queue)..add(track);
     _emit(state.copyWith(queue: List<Track>.unmodifiable(updated)));
+    _unshuffledQueue?.add(track);
 
     if (_usesSingleGaplessQueue) {
-      final resolved = await _resolveWithTimeout(track);
-      if (resolved case Success<ResolvedTrackSource>(:final value)) {
-        final source = await _sourceBuilder.buildAudioSource(
-          track: track,
-          resolved: value,
-          maxCacheSizeMb: _maxCacheSizeMb,
-        );
-        _gaplessSources.add(source);
-        await _activePlayer.addAudioSource(source);
+      _unresolvedGaplessIndices.add(insertAt);
+      final placeholder = _placeholderAudioSource(track);
+      _gaplessSources.add(placeholder);
+      if (state.status != PlayerStatus.loading) {
+        await _activePlayer.addAudioSource(placeholder);
+        if (insertAt <= state.currentIndex + 2) {
+          unawaited(
+            _preResolveNextGaplessSources(
+              generation: _loadGeneration,
+              aroundIndex: state.currentIndex,
+            ),
+          );
+        }
       }
+    } else if (insertAt == state.currentIndex + 1) {
+      unawaited(_preloadStandbyNext(generation: _loadGeneration));
     }
     return const Result.success(null);
   }
@@ -906,7 +1281,12 @@ final class DualAudioPlaybackEngine {
       return;
     }
 
-    final updated = List<Track>.of(state.queue)..removeAt(index);
+    final updated = List<Track>.of(state.queue);
+    final removed = updated.removeAt(index);
+    if (!updated.any((Track t) => t.id == removed.id)) {
+      _manualQueueIds.remove(removed.id);
+      _unshuffledQueue?.removeWhere((Track t) => t.id == removed.id);
+    }
     final wasCurrent = index == state.currentIndex;
     var nextIndex = state.currentIndex;
     if (index < state.currentIndex) {
@@ -923,6 +1303,7 @@ final class DualAudioPlaybackEngine {
     );
 
     if (_usesSingleGaplessQueue) {
+      _shiftUnresolvedOnRemove(index);
       if (index < _gaplessSources.length) {
         _gaplessSources.removeAt(index);
       }
@@ -964,6 +1345,7 @@ final class DualAudioPlaybackEngine {
     );
 
     if (_usesSingleGaplessQueue) {
+      _shiftUnresolvedOnMove(oldIndex, newIndex);
       if (oldIndex < _gaplessSources.length &&
           newIndex < _gaplessSources.length) {
         final movedSource = _gaplessSources.removeAt(oldIndex);
@@ -977,6 +1359,11 @@ final class DualAudioPlaybackEngine {
   Future<void> clearQueue() async {
     _loadGeneration++;
     await _cancelCrossfade();
+    _clearStandbyPreloadMarker();
+    _unresolvedGaplessIndices.clear();
+    _gaplessSources.clear();
+    _unshuffledQueue = null;
+    _manualQueueIds.clear();
     await _primaryPlayer.stop();
     await _secondaryPlayer.stop();
     await _primaryPlayer.clearAudioSources();
@@ -1097,31 +1484,45 @@ final class DualAudioPlaybackEngine {
     final nextTrack = state.queue[nextIndex];
     final outgoing = _activePlayer;
     final incoming = _standbyPlayer;
+    final usingPreloaded =
+        _standbyPreloaded && _standbyPreloadedTrackId == nextTrack.id;
 
-    final resolved = await _resolveWithTimeout(nextTrack);
-    if (_isDisposed || !_isCrossfading) {
-      return;
-    }
-
-    switch (resolved) {
-      case FailureResult<ResolvedTrackSource>():
+    if (usingPreloaded) {
+      _clearStandbyPreloadMarker();
+      try {
+        await incoming.setVolume(0.0);
+        await incoming.setSpeed(state.speed);
+        unawaited(incoming.play());
+      } catch (_) {
         _isCrossfading = false;
         return;
-      case Success<ResolvedTrackSource>(:final value):
-        try {
-          final source = await _sourceBuilder.buildAudioSource(
-            track: nextTrack,
-            resolved: value,
-            maxCacheSizeMb: _maxCacheSizeMb,
-          );
-          await incoming.setVolume(0.0);
-          await incoming.setSpeed(state.speed);
-          await incoming.setAudioSources(<AudioSource>[source]);
-          await incoming.play();
-        } catch (_) {
+      }
+    } else {
+      final resolved = await _resolveWithTimeout(nextTrack);
+      if (_isDisposed || !_isCrossfading) {
+        return;
+      }
+
+      switch (resolved) {
+        case FailureResult<ResolvedTrackSource>():
           _isCrossfading = false;
           return;
-        }
+        case Success<ResolvedTrackSource>(:final value):
+          try {
+            final source = await _sourceBuilder.buildAudioSource(
+              track: nextTrack,
+              resolved: value,
+              maxCacheSizeMb: _maxCacheSizeMb,
+            );
+            await incoming.setVolume(0.0);
+            await incoming.setSpeed(state.speed);
+            await incoming.setAudioSources(<AudioSource>[source]);
+            unawaited(incoming.play());
+          } catch (_) {
+            _isCrossfading = false;
+            return;
+          }
+      }
     }
 
     final totalTicks = max(
@@ -1162,6 +1563,7 @@ final class DualAudioPlaybackEngine {
           ),
         );
         unawaited(_recordPlayIfNeeded(nextTrack, completed: false));
+        unawaited(_preloadStandbyNext(generation: _loadGeneration));
       }
     });
   }
@@ -1181,6 +1583,22 @@ final class DualAudioPlaybackEngine {
   Future<void> _handleTrackCompleted() async {
     final current = state.currentTrack;
     if (current != null) {
+      final isLive = current.isLiveStream;
+      final dur = state.duration;
+      final pos = state.position;
+      final endedEarly =
+          !isLive &&
+          dur > Duration.zero &&
+          (dur - pos) > const Duration(seconds: 2);
+      final endedUnplayed =
+          !isLive && dur <= Duration.zero && pos <= Duration.zero;
+      if (endedEarly || endedUnplayed) {
+        await _handlePlaybackError(
+          const NetworkFailure('Audio stream ended prematurely.'),
+        );
+        return;
+      }
+
       await _recordPlayIfNeeded(
         current,
         completed: true,
@@ -1305,7 +1723,7 @@ final class DualAudioPlaybackEngine {
               ),
             );
             if (autoPlay) {
-              await _activePlayer.play();
+              _startPlaybackFireAndForget(generation: generation);
             }
             return const Result.success(null);
           } catch (_) {
@@ -1340,13 +1758,6 @@ final class DualAudioPlaybackEngine {
     }
     if (!ignoreRepeatOne && state.repeatMode == OrbituneRepeatMode.one) {
       return state.currentIndex;
-    }
-    if (state.shuffleEnabled && state.queue.length > 1) {
-      var candidate = _random.nextInt(state.queue.length);
-      if (candidate == state.currentIndex) {
-        candidate = (candidate + 1) % state.queue.length;
-      }
-      return candidate;
     }
     if (state.currentIndex < state.queue.length - 1) {
       return state.currentIndex + 1;
@@ -1429,6 +1840,7 @@ final class DualAudioPlaybackEngine {
     }
     if (!completed) {
       _playCountQualifiedTrackId = null;
+      _manualQueueIds.remove(track.id);
     }
     _lastRecordedTrackId = track.id;
     await callback(

@@ -1413,5 +1413,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get playerSleepActiveLabel => 'Sleep timer active';
 
   @override
+  String get settingsAutoplay => 'Autoplay similar songs';
+
+  @override
+  String get settingsAutoplaySubtitle =>
+      'Automatically add related tracks when the queue is about to end';
+
+  @override
   String get commonLoadMore => 'Load more';
 }

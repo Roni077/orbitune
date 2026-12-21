@@ -3,7 +3,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:just_audio/just_audio.dart';
 import 'package:orbitune/features/player/domain/track_stream_resolver.dart';
@@ -14,10 +13,9 @@ typedef StreamRefreshCallback =
     Future<ResolvedTrackSource?> Function({String? failedClientName});
 
 /// Progressive [StreamAudioSource] fetching remote audio in bounded HTTP
-/// `Range: bytes=start-end` chunks (e.g. `<= 512 KB`) instead of plain `GET`
-/// or open-ended `Range: bytes=0-` requests that `googlevideo.com` rejects
-/// with HTTP `403`.
-/// Chunked progressive [StreamAudioSource] implementation.
+/// `Range: bytes=start-end` chunks (e.g. `<= 512 KB`) over a reused
+/// [HttpClient] per request and streaming chunk bytes immediately as they
+/// arrive from the socket.
 class BoundedRangeAudioSource extends StreamAudioSource {
   /// Creates a [BoundedRangeAudioSource].
   BoundedRangeAudioSource({
@@ -86,15 +84,25 @@ class BoundedRangeAudioSource extends StreamAudioSource {
       totalLength: totalBefore,
     );
 
-    final firstChunk = await _fetchChunkWithRefresh(
-      effectiveStart,
-      initialEndExclusive - 1,
-    );
+    final httpClient = _httpClientFactory();
+    _OpenedChunk firstChunk;
+    try {
+      firstChunk = await _openChunkWithRefresh(
+        httpClient,
+        effectiveStart,
+        initialEndExclusive - 1,
+      );
+    } catch (_) {
+      httpClient.close(force: true);
+      rethrow;
+    }
 
     final resolvedTotal =
         firstChunk.totalLength ??
         _totalLength ??
-        (firstChunk.isCompleteFile ? firstChunk.bytes.length : null);
+        (firstChunk.isCompleteFile && firstChunk.contentLength != null
+            ? firstChunk.contentLength
+            : null);
     if (resolvedTotal != null && resolvedTotal > 0) {
       _totalLength = resolvedTotal;
     }
@@ -105,65 +113,110 @@ class BoundedRangeAudioSource extends StreamAudioSource {
     final finalEndExclusive = _resolveFinalEnd(
       requestedEndExclusive: end,
       resolvedTotal: resolvedTotal,
-      fallbackEnd: effectiveStart + firstChunk.bytes.length,
+      fallbackEnd:
+          effectiveStart + (firstChunk.contentLength ?? chunkSizeBytes),
     );
-    final responseContentLength = math.max(
-      0,
-      finalEndExclusive - effectiveStart,
-    );
+    final responseContentLength = resolvedTotal != null || end != null
+        ? math.max(0, finalEndExclusive - effectiveStart)
+        : null;
 
     final controller = StreamController<List<int>>();
     var cancelled = false;
+    var clientClosed = false;
+    void closeClient({bool force = false}) {
+      if (!clientClosed) {
+        clientClosed = true;
+        httpClient.close(force: force);
+      }
+    }
+
     controller.onCancel = () {
       cancelled = true;
+      closeClient(force: true);
     };
 
     unawaited(() async {
       try {
-        if (firstChunk.bytes.isNotEmpty && !cancelled) {
-          final sliceEnd = math.min(
-            firstChunk.bytes.length,
-            responseContentLength,
-          );
-          if (sliceEnd > 0) {
-            controller.add(
-              sliceEnd == firstChunk.bytes.length
-                  ? firstChunk.bytes
-                  : firstChunk.bytes.sublist(0, sliceEnd),
-            );
-          }
-        }
+        var cursor = effectiveStart;
+        var currentChunk = firstChunk;
 
-        var cursor = effectiveStart + firstChunk.bytes.length;
-        while (!cancelled && cursor < finalEndExclusive) {
-          final nextEndExclusive = math.min(
-            cursor + chunkSizeBytes,
-            finalEndExclusive,
+        while (!cancelled) {
+          final chunkStart = cursor;
+          final remaining = responseContentLength != null
+              ? math.max(0, finalEndExclusive - cursor)
+              : null;
+          if (remaining != null && remaining <= 0) {
+            await currentChunk.response.drain<void>();
+            break;
+          }
+
+          final requestedSpan =
+              (currentChunk.requestedEndInclusive - chunkStart) + 1;
+          var chunkEmitted = 0;
+
+          await for (final packet in currentChunk.response) {
+            if (cancelled) {
+              break;
+            }
+            if (packet.isEmpty) {
+              continue;
+            }
+            if (remaining != null) {
+              final left = remaining - chunkEmitted;
+              if (left <= 0) {
+                break;
+              }
+              final slice = packet.length <= left
+                  ? packet
+                  : packet.sublist(0, left);
+              controller.add(slice);
+              chunkEmitted += slice.length;
+              if (chunkEmitted >= remaining) {
+                break;
+              }
+            } else {
+              controller.add(packet);
+              chunkEmitted += packet.length;
+            }
+          }
+
+          cursor += chunkEmitted;
+          if (cancelled || chunkEmitted == 0) {
+            break;
+          }
+          if (resolvedTotal != null && cursor >= finalEndExclusive) {
+            break;
+          }
+          if (end != null && cursor >= end) {
+            break;
+          }
+          if (!currentChunk.isCompleteFile && chunkEmitted < requestedSpan) {
+            break;
+          }
+          if (currentChunk.isCompleteFile) {
+            break;
+          }
+
+          final nextEndExclusive = _clampChunkEnd(
+            cursor,
+            requestedEndExclusive: end,
+            totalLength: _totalLength,
           );
-          final chunk = await _fetchChunkWithRefresh(
+          if (nextEndExclusive <= cursor) {
+            break;
+          }
+          currentChunk = await _openChunkWithRefresh(
+            httpClient,
             cursor,
             nextEndExclusive - 1,
           );
-          if (cancelled || chunk.bytes.isEmpty) {
-            break;
-          }
-          final remaining = finalEndExclusive - cursor;
-          final emitLen = math.min(chunk.bytes.length, remaining);
-          controller.add(
-            emitLen == chunk.bytes.length
-                ? chunk.bytes
-                : chunk.bytes.sublist(0, emitLen),
-          );
-          cursor += emitLen;
-          if (chunk.bytes.length < (nextEndExclusive - cursor + emitLen)) {
-            break;
-          }
         }
       } catch (error, stack) {
         if (!cancelled && !controller.isClosed) {
           controller.addError(error, stack);
         }
       } finally {
+        closeClient(force: false);
         if (!controller.isClosed) {
           await controller.close();
         }
@@ -212,12 +265,13 @@ class BoundedRangeAudioSource extends StreamAudioSource {
     return fallbackEnd;
   }
 
-  Future<_FetchedChunk> _fetchChunkWithRefresh(
+  Future<_OpenedChunk> _openChunkWithRefresh(
+    HttpClient httpClient,
     int startInclusive,
     int endInclusive,
   ) async {
     try {
-      return await _fetchSingleChunk(startInclusive, endInclusive);
+      return await _openSingleChunk(httpClient, startInclusive, endInclusive);
     } on HttpException {
       final refresh = onRefreshStream;
       if (refresh == null) {
@@ -236,63 +290,51 @@ class BoundedRangeAudioSource extends StreamAudioSource {
       if (refreshed.mimeType != null && refreshed.mimeType!.isNotEmpty) {
         _mimeType = refreshed.mimeType!;
       }
-      return _fetchSingleChunk(startInclusive, endInclusive);
+      return _openSingleChunk(httpClient, startInclusive, endInclusive);
     }
   }
 
-  Future<_FetchedChunk> _fetchSingleChunk(
+  Future<_OpenedChunk> _openSingleChunk(
+    HttpClient httpClient,
     int startInclusive,
     int endInclusive,
   ) async {
-    final client = _httpClientFactory();
-    try {
-      final request = await client.getUrl(_uri);
-      _headers?.forEach((String key, String value) {
-        if (key.toLowerCase() == 'range') return;
-        request.headers.set(key, value);
-      });
-      request.headers.set(
-        HttpHeaders.rangeHeader,
-        'bytes=$startInclusive-$endInclusive',
-      );
-      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    final request = await httpClient.getUrl(_uri);
+    _headers?.forEach((String key, String value) {
+      if (key.toLowerCase() == 'range') return;
+      request.headers.set(key, value);
+    });
+    request.headers.set(
+      HttpHeaders.rangeHeader,
+      'bytes=$startInclusive-$endInclusive',
+    );
+    request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
 
-      final response = await request.close().timeout(
-        const Duration(seconds: 12),
+    final response = await request.close().timeout(const Duration(seconds: 12));
+    if (response.statusCode != HttpStatus.ok &&
+        response.statusCode != HttpStatus.partialContent) {
+      await response.drain<void>();
+      throw HttpException(
+        'HTTP ${response.statusCode} while streaming audio range '
+        '$startInclusive-$endInclusive',
+        uri: _uri,
       );
-      if (response.statusCode != HttpStatus.ok &&
-          response.statusCode != HttpStatus.partialContent) {
-        await response.drain<void>();
-        throw HttpException(
-          'HTTP ${response.statusCode} while streaming audio range '
-          '$startInclusive-$endInclusive',
-          uri: _uri,
-        );
-      }
-
-      final bytes = await _collectBytes(response);
-      final contentRange = response.headers.value(
-        HttpHeaders.contentRangeHeader,
-      );
-      final parsedTotal = _parseTotalFromContentRange(contentRange);
-      final rawMime = response.headers.contentType?.mimeType;
-      return _FetchedChunk(
-        bytes: bytes,
-        totalLength: parsedTotal,
-        contentType: rawMime,
-        isCompleteFile: response.statusCode == HttpStatus.ok,
-      );
-    } finally {
-      client.close(force: false);
     }
-  }
 
-  static Future<List<int>> _collectBytes(HttpClientResponse response) async {
-    final builder = BytesBuilder(copy: false);
-    await for (final chunk in response) {
-      builder.add(chunk);
-    }
-    return builder.takeBytes();
+    final contentRange = response.headers.value(HttpHeaders.contentRangeHeader);
+    final parsedTotal = _parseTotalFromContentRange(contentRange);
+    final declaredLength = response.contentLength >= 0
+        ? response.contentLength
+        : null;
+    final rawMime = response.headers.contentType?.mimeType;
+    return _OpenedChunk(
+      response: response,
+      requestedEndInclusive: endInclusive,
+      totalLength: parsedTotal,
+      contentLength: declaredLength,
+      contentType: rawMime,
+      isCompleteFile: response.statusCode == HttpStatus.ok,
+    );
   }
 
   static int? _parseTotalFromContentRange(String? header) {
@@ -311,16 +353,20 @@ class BoundedRangeAudioSource extends StreamAudioSource {
   }
 }
 
-final class _FetchedChunk {
-  const _FetchedChunk({
-    required this.bytes,
+final class _OpenedChunk {
+  const _OpenedChunk({
+    required this.response,
+    required this.requestedEndInclusive,
     required this.totalLength,
+    required this.contentLength,
     required this.contentType,
     required this.isCompleteFile,
   });
 
-  final List<int> bytes;
+  final HttpClientResponse response;
+  final int requestedEndInclusive;
   final int? totalLength;
+  final int? contentLength;
   final String? contentType;
   final bool isCompleteFile;
 }

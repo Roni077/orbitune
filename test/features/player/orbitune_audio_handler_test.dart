@@ -239,6 +239,8 @@ void main() {
         await sleepHandler.play();
         sleepHandler.setStopAfterCurrentTrack(true);
         expect(sleepHandler.sleepTimerState.stopAfterCurrentTrack, isTrue);
+        sleepPlayers[0].emitPosition(const Duration(seconds: 60));
+        await Future<void>.delayed(Duration.zero);
         sleepPlayers[0].emitCompleted();
         await Future<void>.delayed(const Duration(milliseconds: 30));
         expect(sleepHandler.sleepTimerState.isActive, isFalse);

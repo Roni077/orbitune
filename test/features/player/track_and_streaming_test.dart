@@ -405,5 +405,55 @@ void main() {
         );
       },
     );
+
+    test(
+      'reuses a single HttpClient across multiple bounded Range chunks',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(150, (int i) => i % 251),
+        );
+        var clientFactoryCalls = 0;
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((HttpRequest req) async {
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)!;
+          final spec = rangeHeader.replaceFirst('bytes=', '').split('-');
+          final start = int.parse(spec[0]);
+          final end = int.parse(spec[1]).clamp(0, payload.length - 1);
+          final slice = payload.sublist(start, end + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'audio/mp4');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          req.response.contentLength = slice.length;
+          req.response.add(slice);
+          await req.response.close();
+        });
+
+        final source = BoundedRangeAudioSource(
+          uri: Uri.parse('http://${server.address.host}:${server.port}/audio'),
+          contentLength: payload.length,
+          mimeType: 'audio/mp4',
+          chunkSizeBytes: 64,
+          httpClientFactory: () {
+            clientFactoryCalls++;
+            return HttpClient();
+          },
+        );
+
+        // ignore: experimental_member_use
+        final response = await source.request();
+        final received = <int>[];
+        await for (final chunk in response.stream) {
+          received.addAll(chunk);
+        }
+
+        expect(received, equals(payload));
+        expect(clientFactoryCalls, 1);
+      },
+    );
   });
 }

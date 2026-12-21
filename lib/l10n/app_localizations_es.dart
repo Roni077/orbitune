@@ -1422,5 +1422,12 @@ class AppLocalizationsEs extends AppLocalizations {
   String get playerSleepActiveLabel => 'Temporizador activo';
 
   @override
+  String get settingsAutoplay => 'Reproducir similares automáticamente';
+
+  @override
+  String get settingsAutoplaySubtitle =>
+      'Añade pistas relacionadas cuando la cola esté por terminar';
+
+  @override
   String get commonLoadMore => 'Cargar más';
 }
