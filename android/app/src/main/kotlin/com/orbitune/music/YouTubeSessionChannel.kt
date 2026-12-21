@@ -15,6 +15,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Headless Android [WebView] bridge capturing live BotGuard/EJS-solved
@@ -106,14 +107,18 @@ class YouTubeSessionChannel(
             }
         }
 
+        val capturedPoToken = AtomicReference<String?>(null)
+        val capturedUserAgent = AtomicReference(defaultUa)
+
         val timeoutRunnable = Runnable {
-            Log.w(TAG, "resolveEmbedStream timed out after 12000ms for videoId=$videoId (hasPot=${!capturedPoToken.isNullOrBlank()})")
+            Log.w(
+                TAG,
+                "resolveEmbedStream timed out after 12000ms for videoId=$videoId " +
+                    "(hasPot=${!capturedPoToken.get().isNullOrBlank()})",
+            )
             finishNull()
         }
         mainHandler.postDelayed(timeoutRunnable, 12_000L)
-
-        var capturedPoToken: String? = null
-        var capturedUserAgent: String = defaultUa
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -128,12 +133,12 @@ class YouTubeSessionChannel(
                     val mime = uri.getQueryParameter("mime")?.lowercase().orEmpty()
                     val pot = uri.getQueryParameter("pot")?.takeIf { it.isNotBlank() }
                     if (pot != null) {
-                        capturedPoToken = pot
+                        capturedPoToken.set(pot)
                     }
                     val reqUa = request.requestHeaders["User-Agent"]
                         ?: request.requestHeaders["user-agent"]
                     if (!reqUa.isNullOrBlank()) {
-                        capturedUserAgent = reqUa
+                        capturedUserAgent.set(reqUa)
                     }
                     val umpParam = uri.getQueryParameter("ump")
                     val hasUmp = umpParam != null && umpParam != "0"
@@ -167,18 +172,20 @@ class YouTubeSessionChannel(
 
                     mainHandler.removeCallbacks(timeoutRunnable)
                     val cleanUri = stripRangeParam(uri)
+                    val poToken = capturedPoToken.get()
+                    val userAgent = capturedUserAgent.get()
                     Log.d(
                         TAG,
                         "Matched audio URL videoId=$videoId mime=$mime " +
-                            "hasPot=${!capturedPoToken.isNullOrBlank()} " +
+                            "hasPot=${!poToken.isNullOrBlank()} " +
                             "clen=${clen ?: -1} url=${sanitizeUrlForLog(cleanUri)}",
                     )
                     finishSuccess(
                         mapOf(
                             "uri" to cleanUri.toString(),
                             "mimeType" to mime,
-                            "poToken" to capturedPoToken,
-                            "userAgent" to capturedUserAgent,
+                            "poToken" to poToken,
+                            "userAgent" to userAgent,
                             "contentLength" to clen,
                         ),
                     )
