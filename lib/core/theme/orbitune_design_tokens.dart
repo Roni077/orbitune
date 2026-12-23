@@ -70,6 +70,8 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
     required this.pagePadding,
     this.dialogRadius = 28,
     this.popupRadius = 16,
+    this.navBarTopRadius = 36,
+    this.navBarHeight = 72,
     this.thumbnailQuality = ThumbnailQualityPreference.high,
   });
 
@@ -85,6 +87,8 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
     pagePadding: 16,
     dialogRadius: 28,
     popupRadius: 16,
+    navBarTopRadius: 36,
+    navBarHeight: 72,
     thumbnailQuality: ThumbnailQualityPreference.high,
   );
 
@@ -100,6 +104,8 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
     pagePadding: 16,
     dialogRadius: 28,
     popupRadius: 16,
+    navBarTopRadius: 36,
+    navBarHeight: 72,
     thumbnailQuality: ThumbnailQualityPreference.high,
   );
 
@@ -133,6 +139,12 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
   /// Corner radius for popup menus and dropdown menus (`16dp`).
   final double popupRadius;
 
+  /// Top-left and top-right arch corner radius for the compact bottom navbar (`36dp`).
+  final double navBarTopRadius;
+
+  /// Minimum height of the compact bottom navbar container (`72dp`).
+  final double navBarHeight;
+
   /// Active thumbnail resolution preference propagated to [ArtworkImage].
   final ThumbnailQualityPreference thumbnailQuality;
 
@@ -152,6 +164,8 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
     double? pagePadding,
     double? dialogRadius,
     double? popupRadius,
+    double? navBarTopRadius,
+    double? navBarHeight,
     ThumbnailQualityPreference? thumbnailQuality,
   }) {
     return OrbituneDesignTokens(
@@ -165,6 +179,8 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
       pagePadding: pagePadding ?? this.pagePadding,
       dialogRadius: dialogRadius ?? this.dialogRadius,
       popupRadius: popupRadius ?? this.popupRadius,
+      navBarTopRadius: navBarTopRadius ?? this.navBarTopRadius,
+      navBarHeight: navBarHeight ?? this.navBarHeight,
       thumbnailQuality: thumbnailQuality ?? this.thumbnailQuality,
     );
   }
@@ -194,6 +210,11 @@ final class OrbituneDesignTokens extends ThemeExtension<OrbituneDesignTokens> {
       dialogRadius:
           lerpDouble(dialogRadius, other.dialogRadius, t) ?? dialogRadius,
       popupRadius: lerpDouble(popupRadius, other.popupRadius, t) ?? popupRadius,
+      navBarTopRadius:
+          lerpDouble(navBarTopRadius, other.navBarTopRadius, t) ??
+          navBarTopRadius,
+      navBarHeight:
+          lerpDouble(navBarHeight, other.navBarHeight, t) ?? navBarHeight,
       thumbnailQuality: t < 0.5 ? thumbnailQuality : other.thumbnailQuality,
     );
   }

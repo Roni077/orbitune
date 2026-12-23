@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:orbitune/core/routing/app_routes.dart';
 import 'package:orbitune/core/theme/orbitune_design_tokens.dart';
+import 'package:orbitune/core/widgets/orbitune_bottom_nav_bar.dart';
 import 'package:orbitune/l10n/app_localizations.dart';
 
 /// Inherited handle exposing responsive layout metadata to shell branches.
@@ -151,35 +152,29 @@ class _OrbituneShellScaffoldState extends State<OrbituneShellScaffold> {
             ),
             bottomNavigationBar: isMedium
                 ? null
-                : NavigationBar(
+                : OrbituneBottomNavBar(
                     key: const ValueKey<String>('orbitune_bottom_nav'),
-                    height: 80,
-                    backgroundColor: scheme.surfaceContainerLow,
                     selectedIndex: widget.navigationShell.currentIndex,
                     onDestinationSelected: _selectBranch,
-                    destinations: <NavigationDestination>[
-                      NavigationDestination(
+                    destinations: <OrbituneBottomNavDestination>[
+                      OrbituneBottomNavDestination(
                         key: const ValueKey<String>('nav_tab_home'),
-                        icon: const Icon(Icons.home_outlined),
-                        selectedIcon: const Icon(Icons.home_rounded),
+                        selectedIcon: Icons.home_rounded,
                         label: l10n.navHome,
                       ),
-                      NavigationDestination(
+                      OrbituneBottomNavDestination(
                         key: const ValueKey<String>('nav_tab_explore'),
-                        icon: const Icon(Icons.explore_outlined),
-                        selectedIcon: const Icon(Icons.explore_rounded),
+                        selectedIcon: Icons.explore_rounded,
                         label: l10n.navExplore,
                       ),
-                      NavigationDestination(
+                      OrbituneBottomNavDestination(
                         key: const ValueKey<String>('nav_tab_search'),
-                        icon: const Icon(Icons.search_outlined),
-                        selectedIcon: const Icon(Icons.search_rounded),
+                        selectedIcon: Icons.search_rounded,
                         label: l10n.navSearch,
                       ),
-                      NavigationDestination(
+                      OrbituneBottomNavDestination(
                         key: const ValueKey<String>('nav_tab_library'),
-                        icon: const Icon(Icons.library_music_outlined),
-                        selectedIcon: const Icon(Icons.library_music_rounded),
+                        selectedIcon: Icons.library_music_rounded,
                         label: l10n.navLibrary,
                       ),
                     ],

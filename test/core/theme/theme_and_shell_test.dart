@@ -48,6 +48,36 @@ void main() {
           OrbituneDesignTokens.darkDefaults.copyWith(cardRadius: 20).cardRadius,
           20,
         );
+
+        expect(OrbituneDesignTokens.lightDefaults.navBarTopRadius, 36);
+        expect(OrbituneDesignTokens.lightDefaults.navBarHeight, 72);
+        expect(OrbituneDesignTokens.darkDefaults.navBarTopRadius, 36);
+        expect(OrbituneDesignTokens.darkDefaults.navBarHeight, 72);
+
+        for (final theme in <ThemeData>[light, dark, amoled]) {
+          final tokens = theme.extension<OrbituneDesignTokens>();
+          expect(tokens, isNotNull);
+          expect(tokens!.navBarTopRadius, 36);
+          expect(tokens.navBarHeight, 72);
+        }
+
+        final customNav = OrbituneDesignTokens.darkDefaults.copyWith(
+          navBarTopRadius: 24,
+          navBarHeight: 64,
+        );
+        expect(customNav.navBarTopRadius, 24);
+        expect(customNav.navBarHeight, 64);
+        expect(
+          customNav.cardRadius,
+          OrbituneDesignTokens.darkDefaults.cardRadius,
+        );
+
+        final navLerped = OrbituneDesignTokens.darkDefaults.lerp(
+          customNav,
+          0.5,
+        );
+        expect(navLerped.navBarTopRadius, 30);
+        expect(navLerped.navBarHeight, 68);
       },
     );
   });
@@ -62,7 +92,7 @@ void main() {
     }
 
     testWidgets(
-      'switches between NavigationBar (<600dp), NavigationRail (600-1023dp), and extended rail (>=1024dp)',
+      'switches between OrbituneBottomNavBar (<600dp), NavigationRail (600-1023dp), and extended rail (>=1024dp)',
       (WidgetTester tester) async {
         final prefs = await createPrefs();
         final dbHelper = DatabaseHelper(
