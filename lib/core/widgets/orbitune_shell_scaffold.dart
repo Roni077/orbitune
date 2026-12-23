@@ -159,21 +159,25 @@ class _OrbituneShellScaffoldState extends State<OrbituneShellScaffold> {
                     destinations: <OrbituneBottomNavDestination>[
                       OrbituneBottomNavDestination(
                         key: const ValueKey<String>('nav_tab_home'),
+                        icon: Icons.home_outlined,
                         selectedIcon: Icons.home_rounded,
                         label: l10n.navHome,
                       ),
                       OrbituneBottomNavDestination(
                         key: const ValueKey<String>('nav_tab_explore'),
+                        icon: Icons.explore_outlined,
                         selectedIcon: Icons.explore_rounded,
                         label: l10n.navExplore,
                       ),
                       OrbituneBottomNavDestination(
                         key: const ValueKey<String>('nav_tab_search'),
+                        icon: Icons.search_outlined,
                         selectedIcon: Icons.search_rounded,
                         label: l10n.navSearch,
                       ),
                       OrbituneBottomNavDestination(
                         key: const ValueKey<String>('nav_tab_library'),
+                        icon: Icons.library_music_outlined,
                         selectedIcon: Icons.library_music_rounded,
                         label: l10n.navLibrary,
                       ),

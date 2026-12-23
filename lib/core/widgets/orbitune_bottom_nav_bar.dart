@@ -6,6 +6,7 @@ import 'package:orbitune/core/theme/orbitune_design_tokens.dart';
 final class OrbituneBottomNavDestination {
   /// Creates an [OrbituneBottomNavDestination].
   const OrbituneBottomNavDestination({
+    required this.icon,
     required this.selectedIcon,
     required this.label,
     this.key,
@@ -14,22 +15,27 @@ final class OrbituneBottomNavDestination {
   /// Optional key assigned to the interactive tab control.
   final Key? key;
 
-  /// Rounded icon rendered alongside [label] while this tab is active.
+  /// Outlined icon rendered while this tab is inactive.
+  final IconData icon;
+
+  /// Filled rounded icon rendered alongside [label] while this tab is active.
   final IconData selectedIcon;
 
-  /// Localized label shown inside both active and inactive tab states.
+  /// Localized label shown on the active pill and announced by semantics for
+  /// both active and icon-only inactive states.
   final String label;
 }
 
-/// Compact arch-topped bottom navigation bar featuring a stadium pill for the
-/// active destination and text-only labels for inactive destinations.
+/// Compact arch-topped edge-to-edge bottom navigation bar featuring a stadium
+/// pill (icon + label) for the active destination and outlined icon-only
+/// targets for inactive destinations.
 final class OrbituneBottomNavBar extends StatelessWidget {
   /// Creates an [OrbituneBottomNavBar].
   const OrbituneBottomNavBar({
     required this.destinations,
     required this.selectedIndex,
     required this.onDestinationSelected,
-    this.horizontalMargin = OrbituneSpacing.md,
+    this.horizontalMargin = 0,
     super.key,
   }) : assert(destinations.length > 0, 'destinations must not be empty'),
        assert(
@@ -46,7 +52,10 @@ final class OrbituneBottomNavBar extends StatelessWidget {
   /// Invoked with the destination index when the user taps a tab.
   final ValueChanged<int> onDestinationSelected;
 
-  /// Horizontal outer margin keeping the arch silhouette clear of screen edges.
+  /// Horizontal outer margin around the arch silhouette.
+  ///
+  /// Defaults to `0` so the bar sits edge-to-edge and strokes only the top
+  /// arch border.
   final double horizontalMargin;
 
   @override
@@ -79,6 +88,7 @@ final class OrbituneBottomNavBar extends StatelessWidget {
           foregroundPainter: _NavBarArchBorderPainter(
             color: borderColor,
             topRadius: topRadius,
+            drawSideBorders: horizontalMargin > 0,
           ),
           child: ClipRRect(
             borderRadius: borderRadius,
@@ -92,21 +102,40 @@ final class OrbituneBottomNavBar extends StatelessWidget {
                   constraints: BoxConstraints(minHeight: tokens.navBarHeight),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: OrbituneSpacing.md,
-                      vertical: 10,
+                      horizontal: OrbituneSpacing.lg,
+                      vertical: 12,
                     ),
-                    child: Row(
-                      children: <Widget>[
-                        for (var i = 0; i < destinations.length; i++)
-                          Expanded(
-                            flex: i == selectedIndex ? 16 : 10,
-                            child: _OrbituneNavBarItem(
-                              destination: destinations[i],
-                              isSelected: i == selectedIndex,
-                              onTap: () => onDestinationSelected(i),
-                            ),
-                          ),
-                      ],
+                    child: LayoutBuilder(
+                      builder:
+                          (BuildContext context, BoxConstraints constraints) {
+                            const inactiveTargetWidth = 48.0;
+                            // Reserve 12dp left pad + 24dp max icon + 6dp gap
+                            // + 12dp right pad so outgoing tab collapse never
+                            // overflows frame 0 on narrow 360dp viewports.
+                            const maxActiveChromeWidth = 54.0;
+                            final reservedWidth =
+                                (destinations.length - 1) *
+                                    inactiveTargetWidth +
+                                maxActiveChromeWidth;
+                            final maxLabelWidth =
+                                (constraints.maxWidth - reservedWidth).clamp(
+                                  0.0,
+                                  double.infinity,
+                                );
+
+                            return Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: <Widget>[
+                                for (var i = 0; i < destinations.length; i++)
+                                  _OrbituneNavBarItem(
+                                    destination: destinations[i],
+                                    isSelected: i == selectedIndex,
+                                    maxLabelWidth: maxLabelWidth,
+                                    onTap: () => onDestinationSelected(i),
+                                  ),
+                              ],
+                            );
+                          },
                     ),
                   ),
                 ),
@@ -123,11 +152,13 @@ final class _OrbituneNavBarItem extends StatelessWidget {
   const _OrbituneNavBarItem({
     required this.destination,
     required this.isSelected,
+    required this.maxLabelWidth,
     required this.onTap,
   });
 
   final OrbituneBottomNavDestination destination;
   final bool isSelected;
+  final double maxLabelWidth;
   final VoidCallback onTap;
 
   @override
@@ -143,10 +174,27 @@ final class _OrbituneNavBarItem extends StatelessWidget {
       fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
     );
 
+    final label = isSelected
+        ? Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxLabelWidth),
+              child: Text(
+                destination.label,
+                style: labelStyle,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          )
+        : const SizedBox.shrink();
+
     return MergeSemantics(
       child: Semantics(
         button: true,
         selected: isSelected,
+        label: destination.label,
         child: Tooltip(
           message: destination.label,
           excludeFromSemantics: true,
@@ -154,50 +202,53 @@ final class _OrbituneNavBarItem extends StatelessWidget {
             key: destination.key,
             customBorder: const StadiumBorder(),
             onTap: onTap,
-            child: AnimatedContainer(
-              duration: duration,
-              curve: Curves.easeOutCubic,
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              padding: EdgeInsets.symmetric(
-                horizontal: isSelected ? 12 : 4,
-                vertical: 6,
-              ),
-              decoration: ShapeDecoration(
-                color: isSelected ? scheme.primary : Colors.transparent,
-                shape: const StadiumBorder(),
-              ),
-              child: Center(
-                widthFactor: 1.0,
-                heightFactor: 1.0,
-                child: isSelected
-                    ? Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          Icon(
-                            destination.selectedIcon,
-                            size: 20,
-                            color: scheme.onPrimary,
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              destination.label,
-                              style: labelStyle,
-                              maxLines: 1,
-                              softWrap: false,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      )
-                    : Text(
-                        destination.label,
-                        style: labelStyle,
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
+            child: ExcludeSemantics(
+              child: AnimatedContainer(
+                duration: duration,
+                curve: Curves.easeOutCubic,
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                padding: EdgeInsets.symmetric(
+                  horizontal: isSelected ? 12 : 0,
+                  vertical: 6,
+                ),
+                decoration: ShapeDecoration(
+                  color: isSelected ? scheme.primary : Colors.transparent,
+                  shape: const StadiumBorder(),
+                ),
+                child: Center(
+                  widthFactor: 1.0,
+                  heightFactor: 1.0,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      Icon(
+                        isSelected
+                            ? destination.selectedIcon
+                            : destination.icon,
+                        size: isSelected ? 20 : 24,
+                        color: isSelected
+                            ? scheme.onPrimary
+                            : scheme.onSurfaceVariant,
                       ),
+                      if (duration == Duration.zero)
+                        label
+                      else
+                        AnimatedSize(
+                          duration: duration,
+                          curve: Curves.easeOutCubic,
+                          alignment: Alignment.centerLeft,
+                          clipBehavior: Clip.hardEdge,
+                          child: AnimatedOpacity(
+                            duration: duration,
+                            curve: Curves.easeOutCubic,
+                            opacity: isSelected ? 1 : 0,
+                            child: label,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -211,12 +262,14 @@ final class _NavBarArchBorderPainter extends CustomPainter {
   const _NavBarArchBorderPainter({
     required this.color,
     required this.topRadius,
+    required this.drawSideBorders,
   });
 
   static const double _strokeWidth = 1.0;
 
   final Color color;
   final double topRadius;
+  final bool drawSideBorders;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -230,9 +283,15 @@ final class _NavBarArchBorderPainter extends CustomPainter {
       0.0,
       maxRadius < heightCap ? maxRadius : heightCap,
     );
-    final path = Path()
-      ..moveTo(inset, size.height)
-      ..lineTo(inset, inset + effectiveRadius)
+    final path = Path();
+    if (drawSideBorders) {
+      path
+        ..moveTo(inset, size.height)
+        ..lineTo(inset, inset + effectiveRadius);
+    } else {
+      path.moveTo(inset, inset + effectiveRadius);
+    }
+    path
       ..arcToPoint(
         Offset(inset + effectiveRadius, inset),
         radius: Radius.circular(effectiveRadius),
@@ -241,8 +300,10 @@ final class _NavBarArchBorderPainter extends CustomPainter {
       ..arcToPoint(
         Offset(size.width - inset, inset + effectiveRadius),
         radius: Radius.circular(effectiveRadius),
-      )
-      ..lineTo(size.width - inset, size.height);
+      );
+    if (drawSideBorders) {
+      path.lineTo(size.width - inset, size.height);
+    }
 
     final paint = Paint()
       ..color = color
@@ -254,5 +315,7 @@ final class _NavBarArchBorderPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _NavBarArchBorderPainter oldDelegate) =>
-      color != oldDelegate.color || topRadius != oldDelegate.topRadius;
+      color != oldDelegate.color ||
+      topRadius != oldDelegate.topRadius ||
+      drawSideBorders != oldDelegate.drawSideBorders;
 }
