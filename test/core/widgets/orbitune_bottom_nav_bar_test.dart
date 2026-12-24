@@ -86,26 +86,18 @@ Widget _buildHarness({
   );
 }
 
-Finder _tabContainerFinder(Key key) => find.descendant(
-  of: find.byKey(key),
-  matching: find.byType(AnimatedContainer),
-);
-
 AnimatedContainer _tabContainer(WidgetTester tester, Key key) =>
-    tester.widget<AnimatedContainer>(_tabContainerFinder(key));
-
-AnimatedDefaultTextStyle _tabTextStyleWidget(WidgetTester tester, Key key) =>
-    tester.widget<AnimatedDefaultTextStyle>(
+    tester.widget<AnimatedContainer>(
       find.descendant(
         of: find.byKey(key),
-        matching: find.byType(AnimatedDefaultTextStyle),
+        matching: find.byType(AnimatedContainer),
       ),
     );
 
 void main() {
   group('OrbituneBottomNavBar', () {
     testWidgets(
-      'renders stacked icon pill above label for active and inactive tabs',
+      'renders icon and primary stadium pill for active tab and outlined icon-only for inactive tabs',
       (WidgetTester tester) async {
         final theme = AppTheme.dark(amoled: false, useDynamicColor: false);
         final scheme = theme.colorScheme;
@@ -128,64 +120,36 @@ void main() {
             of: find.byType(OrbituneBottomNavBar),
             matching: find.byType(Text),
           ),
-          findsNWidgets(4),
+          findsOneWidget,
         );
 
-        const activeKey = ValueKey<String>('nav_tab_home');
-        final activeContainer = _tabContainer(tester, activeKey);
+        final activeContainer = _tabContainer(
+          tester,
+          const ValueKey<String>('nav_tab_home'),
+        );
         final activeDecoration = activeContainer.decoration! as ShapeDecoration;
         expect(activeDecoration.color, scheme.primary);
         expect(activeDecoration.shape, isA<StadiumBorder>());
-        expect(
-          tester.getSize(_tabContainerFinder(activeKey)),
-          const Size(56, 32),
-        );
 
-        final activeIconFinder = find.byIcon(Icons.home_rounded);
-        final activeIcon = tester.widget<Icon>(activeIconFinder);
-        expect(activeIcon.size, 24);
+        final activeIcon = tester.widget<Icon>(find.byIcon(Icons.home_rounded));
+        expect(activeIcon.size, 20);
         expect(activeIcon.color, scheme.onPrimary);
         expect(find.byIcon(Icons.home_outlined), findsNothing);
 
-        final activeLabelFinder = find.text('Home');
-        final activeLabelStyle = DefaultTextStyle.of(
-          tester.element(activeLabelFinder),
-        ).style;
-        expect(activeLabelStyle.color, scheme.primary);
-        expect(activeLabelStyle.fontWeight, FontWeight.w600);
-        expect(
-          tester.getRect(activeLabelFinder).top,
-          greaterThanOrEqualTo(tester.getRect(activeIconFinder).bottom),
-        );
+        final activeLabel = tester.widget<Text>(find.text('Home'));
+        expect(activeLabel.style?.color, scheme.onPrimary);
 
         for (final tab in _englishDestinations.skip(1)) {
           final inactiveContainer = _tabContainer(tester, tab.key!);
           final inactiveDecoration =
               inactiveContainer.decoration! as ShapeDecoration;
           expect(inactiveDecoration.color, Colors.transparent);
-          expect(inactiveDecoration.shape, isA<StadiumBorder>());
-          expect(
-            tester.getSize(_tabContainerFinder(tab.key!)),
-            const Size(32, 32),
-          );
 
           expect(find.byIcon(tab.selectedIcon), findsNothing);
-          final inactiveIconFinder = find.byIcon(tab.icon);
-          final inactiveIcon = tester.widget<Icon>(inactiveIconFinder);
+          final inactiveIcon = tester.widget<Icon>(find.byIcon(tab.icon));
           expect(inactiveIcon.size, 24);
           expect(inactiveIcon.color, scheme.onSurfaceVariant);
-
-          final inactiveLabelFinder = find.text(tab.label);
-          expect(inactiveLabelFinder, findsOneWidget);
-          final inactiveLabelStyle = DefaultTextStyle.of(
-            tester.element(inactiveLabelFinder),
-          ).style;
-          expect(inactiveLabelStyle.color, scheme.onSurfaceVariant);
-          expect(inactiveLabelStyle.fontWeight, FontWeight.w500);
-          expect(
-            tester.getRect(inactiveLabelFinder).top,
-            greaterThanOrEqualTo(tester.getRect(inactiveIconFinder).bottom),
-          );
+          expect(find.text(tab.label), findsNothing);
         }
       },
     );
@@ -244,7 +208,6 @@ void main() {
       'invokes onDestinationSelected and moves active pill on tap and re-tap',
       (WidgetTester tester) async {
         final theme = AppTheme.dark(amoled: false, useDynamicColor: false);
-        final scheme = theme.colorScheme;
         final taps = <int>[];
         var selectedIndex = 0;
 
@@ -281,23 +244,13 @@ void main() {
               of: find.byType(OrbituneBottomNavBar),
               matching: find.byType(Text),
             ),
-            findsNWidgets(4),
+            findsOneWidget,
           );
 
-          final activeContainer = _tabContainer(tester, selected.key!);
-          expect(
-            (activeContainer.decoration! as ShapeDecoration).color,
-            scheme.primary,
-          );
-          expect(
-            tester.getSize(_tabContainerFinder(selected.key!)),
-            const Size(56, 32),
-          );
           final activeIcon = tester.widget<Icon>(
             find.byIcon(selected.selectedIcon),
           );
-          expect(activeIcon.size, 24);
-          expect(activeIcon.color, scheme.onPrimary);
+          expect(activeIcon.size, 20);
           expect(find.byIcon(selected.icon), findsNothing);
           expect(find.text(selected.label), findsOneWidget);
 
@@ -306,18 +259,9 @@ void main() {
               continue;
             }
             final other = _englishDestinations[i];
-            final otherContainer = _tabContainer(tester, other.key!);
-            expect(
-              (otherContainer.decoration! as ShapeDecoration).color,
-              Colors.transparent,
-            );
-            expect(
-              tester.getSize(_tabContainerFinder(other.key!)),
-              const Size(32, 32),
-            );
-            expect(tester.widget<Icon>(find.byIcon(other.icon)).size, 24);
+            expect(find.byIcon(other.icon), findsOneWidget);
             expect(find.byIcon(other.selectedIcon), findsNothing);
-            expect(find.text(other.label), findsOneWidget);
+            expect(find.text(other.label), findsNothing);
           }
         }
 
@@ -326,13 +270,11 @@ void main() {
     );
 
     testWidgets(
-      'spans edge-to-edge with symmetric outer insets, equal-width slots, and zero horizontal shift',
+      'spans edge-to-edge with symmetric outer insets and equal inter-tab gaps for every selected index',
       (WidgetTester tester) async {
         final theme = AppTheme.dark(amoled: false, useDynamicColor: false);
         await tester.binding.setSurfaceSize(const Size(390, 844));
         addTearDown(() => tester.binding.setSurfaceSize(null));
-
-        List<Rect>? baselineRects;
 
         for (var i = 0; i < _englishDestinations.length; i++) {
           await tester.pumpWidget(
@@ -360,39 +302,22 @@ void main() {
           final leftInset = tabRects.first.left - barRect.left;
           final rightInset = barRect.right - tabRects.last.right;
           expect(
-            (leftInset - OrbituneSpacing.sm).abs(),
+            (leftInset - OrbituneSpacing.lg).abs(),
             lessThanOrEqualTo(1.0),
           );
           expect(
-            (rightInset - OrbituneSpacing.sm).abs(),
+            (rightInset - OrbituneSpacing.lg).abs(),
             lessThanOrEqualTo(1.0),
           );
           expect((leftInset - rightInset).abs(), lessThanOrEqualTo(1.0));
 
-          final firstWidth = tabRects.first.width;
-          for (var j = 0; j < tabRects.length; j++) {
-            expect(
-              (tabRects[j].width - firstWidth).abs(),
-              lessThanOrEqualTo(1.0),
-            );
-            if (j < tabRects.length - 1) {
-              expect(
-                (tabRects[j + 1].left - tabRects[j].right).abs(),
-                lessThanOrEqualTo(1.0),
-              );
-            }
-          }
-
-          baselineRects ??= tabRects;
-          for (var j = 0; j < tabRects.length; j++) {
-            expect(
-              (tabRects[j].left - baselineRects[j].left).abs(),
-              lessThanOrEqualTo(0.5),
-            );
-            expect(
-              (tabRects[j].right - baselineRects[j].right).abs(),
-              lessThanOrEqualTo(0.5),
-            );
+          final gaps = <double>[
+            for (var j = 0; j < tabRects.length - 1; j++)
+              tabRects[j + 1].left - tabRects[j].right,
+          ];
+          for (final gap in gaps) {
+            expect(gap, greaterThan(0));
+            expect((gap - gaps.first).abs(), lessThanOrEqualTo(1.0));
           }
         }
       },
@@ -474,34 +399,24 @@ void main() {
               of: find.byType(OrbituneBottomNavBar),
               matching: find.byType(Text),
             ),
-            findsNWidgets(4),
+            findsOneWidget,
           );
-
           final selected = _spanishDestinations[i];
-          final selectedIconFinder = find.byIcon(selected.selectedIcon);
-          expect(tester.widget<Icon>(selectedIconFinder).size, 24);
-          expect(find.byIcon(selected.icon), findsNothing);
-          final selectedLabelFinder = find.text(selected.label);
-          expect(selectedLabelFinder, findsOneWidget);
           expect(
-            tester.getRect(selectedLabelFinder).top,
-            greaterThanOrEqualTo(tester.getRect(selectedIconFinder).bottom),
+            tester.widget<Icon>(find.byIcon(selected.selectedIcon)).size,
+            20,
           );
+          expect(find.byIcon(selected.icon), findsNothing);
+          expect(find.text(selected.label), findsOneWidget);
 
           for (var j = 0; j < _spanishDestinations.length; j++) {
             if (j == i) {
               continue;
             }
             final other = _spanishDestinations[j];
-            final otherIconFinder = find.byIcon(other.icon);
-            expect(tester.widget<Icon>(otherIconFinder).size, 24);
+            expect(tester.widget<Icon>(find.byIcon(other.icon)).size, 24);
             expect(find.byIcon(other.selectedIcon), findsNothing);
-            final otherLabelFinder = find.text(other.label);
-            expect(otherLabelFinder, findsOneWidget);
-            expect(
-              tester.getRect(otherLabelFinder).top,
-              greaterThanOrEqualTo(tester.getRect(otherIconFinder).bottom),
-            );
+            expect(find.text(other.label), findsNothing);
           }
         }
       },
@@ -542,9 +457,7 @@ void main() {
       );
       await tester.pump();
 
-      const homeKey = ValueKey<String>('nav_tab_home');
       const searchKey = ValueKey<String>('nav_tab_search');
-
       final searchContainer = _tabContainer(tester, searchKey);
       expect(searchContainer.duration, Duration.zero);
       expect(
@@ -552,40 +465,15 @@ void main() {
         scheme.primary,
       );
       expect(
-        tester.getSize(_tabContainerFinder(searchKey)),
-        const Size(56, 32),
-      );
-      expect(_tabTextStyleWidget(tester, searchKey).duration, Duration.zero);
-      final searchLabelStyle = DefaultTextStyle.of(
-        tester.element(find.text('Search')),
-      ).style;
-      expect(searchLabelStyle.color, scheme.primary);
-      expect(searchLabelStyle.fontWeight, FontWeight.w600);
-
-      final homeContainer = _tabContainer(tester, homeKey);
-      expect(homeContainer.duration, Duration.zero);
-      expect(
-        (homeContainer.decoration! as ShapeDecoration).color,
-        Colors.transparent,
-      );
-      expect(tester.getSize(_tabContainerFinder(homeKey)), const Size(32, 32));
-      expect(_tabTextStyleWidget(tester, homeKey).duration, Duration.zero);
-      final homeLabelStyle = DefaultTextStyle.of(
-        tester.element(find.text('Home')),
-      ).style;
-      expect(homeLabelStyle.color, scheme.onSurfaceVariant);
-      expect(homeLabelStyle.fontWeight, FontWeight.w500);
-
-      expect(
         find.descendant(
-          of: find.byType(OrbituneBottomNavBar),
+          of: find.byKey(searchKey),
           matching: find.byType(AnimatedSize),
         ),
         findsNothing,
       );
       expect(
         find.descendant(
-          of: find.byType(OrbituneBottomNavBar),
+          of: find.byKey(searchKey),
           matching: find.byType(AnimatedOpacity),
         ),
         findsNothing,
@@ -596,7 +484,7 @@ void main() {
       expect(find.byIcon(Icons.home_rounded), findsNothing);
       expect(find.byIcon(Icons.home_outlined), findsOneWidget);
       expect(find.text('Search'), findsOneWidget);
-      expect(find.text('Home'), findsOneWidget);
+      expect(find.text('Home'), findsNothing);
     });
   });
 }
