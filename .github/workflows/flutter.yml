@@ -95,11 +95,85 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "ndk;29.0.14206865" "cmake;3.31.6"
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties', 'pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Configure Gradle Maven Central mirror
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          import org.gradle.api.initialization.resolve.RepositoriesMode
+
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          def mirrorPrefix = "https://maven-central.storage-download.googleapis.com/maven2"
+          def repoModes = new WeakHashMap()
+
+          def ensureMirrorFirst = { repoHandler ->
+              def existing = repoHandler.find {
+                  it instanceof MavenArtifactRepository &&
+                      it.url.toString().startsWith(mirrorPrefix)
+              }
+              if (existing == null) {
+                  def mirror = repoHandler.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = mirrorUrl
+                  }
+                  repoHandler.remove(mirror)
+                  repoHandler.add(0, mirror)
+              }
+          }
+
+          gradle.beforeSettings { settings ->
+              ensureMirrorFirst(settings.pluginManagement.repositories)
+              settings.pluginManagement.repositories.google()
+              settings.pluginManagement.repositories.gradlePluginPortal()
+              ensureMirrorFirst(settings.buildscript.repositories)
+          }
+
+          gradle.settingsEvaluated { settings ->
+              repoModes[settings.gradle] = settings.dependencyResolutionManagement.repositoriesMode.get()
+              ensureMirrorFirst(settings.dependencyResolutionManagement.repositories)
+          }
+
+          gradle.beforeProject { project ->
+              ensureMirrorFirst(project.buildscript.repositories)
+              def mode = repoModes[project.gradle]
+              if (mode != null && mode != RepositoriesMode.FAIL_ON_PROJECT_REPOS) {
+                  ensureMirrorFirst(project.repositories)
+              }
+          }
+
+          gradle.afterProject { project ->
+              def mode = repoModes[project.gradle]
+              if (mode != null && mode != RepositoriesMode.FAIL_ON_PROJECT_REPOS) {
+                  ensureMirrorFirst(project.repositories)
+              }
+          }
+          EOF
+
       - name: Install dependencies
         run: flutter pub get
 
       - name: Build Debug APK (arm64-v8a only)
-        run: flutter build apk --debug --target-platform android-arm64
+        run: |
+          for attempt in 1 2; do
+            if flutter build apk --debug --target-platform android-arm64; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 2 ]; then
+              echo "Gradle debug build attempt $attempt failed; waiting 30s before retrying..."
+              sleep 30
+            fi
+          done
+          exit 1
 
       - name: Package Debug APK
         run: |
@@ -162,6 +236,70 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platforms;android-36" "ndk;29.0.14206865" "cmake;3.31.6"
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties', 'pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Configure Gradle Maven Central mirror
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          import org.gradle.api.initialization.resolve.RepositoriesMode
+
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          def mirrorPrefix = "https://maven-central.storage-download.googleapis.com/maven2"
+          def repoModes = new WeakHashMap()
+
+          def ensureMirrorFirst = { repoHandler ->
+              def existing = repoHandler.find {
+                  it instanceof MavenArtifactRepository &&
+                      it.url.toString().startsWith(mirrorPrefix)
+              }
+              if (existing == null) {
+                  def mirror = repoHandler.maven {
+                      name = "GoogleMavenCentralMirror"
+                      url = mirrorUrl
+                  }
+                  repoHandler.remove(mirror)
+                  repoHandler.add(0, mirror)
+              }
+          }
+
+          gradle.beforeSettings { settings ->
+              ensureMirrorFirst(settings.pluginManagement.repositories)
+              settings.pluginManagement.repositories.google()
+              settings.pluginManagement.repositories.gradlePluginPortal()
+              ensureMirrorFirst(settings.buildscript.repositories)
+          }
+
+          gradle.settingsEvaluated { settings ->
+              repoModes[settings.gradle] = settings.dependencyResolutionManagement.repositoriesMode.get()
+              ensureMirrorFirst(settings.dependencyResolutionManagement.repositories)
+          }
+
+          gradle.beforeProject { project ->
+              ensureMirrorFirst(project.buildscript.repositories)
+              def mode = repoModes[project.gradle]
+              if (mode != null && mode != RepositoriesMode.FAIL_ON_PROJECT_REPOS) {
+                  ensureMirrorFirst(project.repositories)
+              }
+          }
+
+          gradle.afterProject { project ->
+              def mode = repoModes[project.gradle]
+              if (mode != null && mode != RepositoriesMode.FAIL_ON_PROJECT_REPOS) {
+                  ensureMirrorFirst(project.repositories)
+              }
+          }
+          EOF
+
       - name: Install dependencies
         run: flutter pub get
 
@@ -186,7 +324,17 @@ jobs:
           fi
 
       - name: Build Release APK (arm64-v8a only)
-        run: flutter build apk --release --target-platform android-arm64
+        run: |
+          for attempt in 1 2; do
+            if flutter build apk --release --target-platform android-arm64; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 2 ]; then
+              echo "Gradle release build attempt $attempt failed; waiting 30s before retrying..."
+              sleep 30
+            fi
+          done
+          exit 1
 
       - name: Package Release APK
         run: |
