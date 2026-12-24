@@ -646,5 +646,14 @@
       }
     }
   },
-  "feedbackDebugLogsSaveFailed": "Could not save debug logs."
+  "feedbackDebugLogsSaveFailed": "Could not save debug logs.",
+  "homeTabForYou": "For You",
+  "homeTabTrending": "Trending",
+  "homeTabReleases": "Releases",
+  "homeTabMoods": "Moods",
+  "homeQuickPicksTitle": "Quick Picks",
+  "homeTabEmptyTitle": "Nothing here yet",
+  "homeTabEmptySubtitle": "Pull down to refresh or switch back to For You.",
+  "homeSeeAll": "See all",
+  "homePlayingResume": "Resume"
 }

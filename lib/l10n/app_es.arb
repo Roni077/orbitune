@@ -430,5 +430,14 @@
   "settingsExportDebugLogsSubtitle": "Exportar diagnósticos redactados de reproducción y streaming",
   "settingsShareDebugLogsAction": "Compartir",
   "feedbackDebugLogsSaved": "Registros guardados en {path}.",
-  "feedbackDebugLogsSaveFailed": "No se pudieron guardar los registros."
+  "feedbackDebugLogsSaveFailed": "No se pudieron guardar los registros.",
+  "homeTabForYou": "Para ti",
+  "homeTabTrending": "Tendencias",
+  "homeTabReleases": "Lanzamientos",
+  "homeTabMoods": "Ánimo",
+  "homeQuickPicksTitle": "Selección rápida",
+  "homeTabEmptyTitle": "Aún no hay nada aquí",
+  "homeTabEmptySubtitle": "Desliza hacia abajo para actualizar o vuelve a Para ti.",
+  "homeSeeAll": "Ver todo",
+  "homePlayingResume": "Continuar"
 }

@@ -2683,6 +2683,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not save debug logs.'**
   String get feedbackDebugLogsSaveFailed;
+
+  /// No description provided for @homeTabForYou.
+  ///
+  /// In en, this message translates to:
+  /// **'For You'**
+  String get homeTabForYou;
+
+  /// No description provided for @homeTabTrending.
+  ///
+  /// In en, this message translates to:
+  /// **'Trending'**
+  String get homeTabTrending;
+
+  /// No description provided for @homeTabReleases.
+  ///
+  /// In en, this message translates to:
+  /// **'Releases'**
+  String get homeTabReleases;
+
+  /// No description provided for @homeTabMoods.
+  ///
+  /// In en, this message translates to:
+  /// **'Moods'**
+  String get homeTabMoods;
+
+  /// No description provided for @homeQuickPicksTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Quick Picks'**
+  String get homeQuickPicksTitle;
+
+  /// No description provided for @homeTabEmptyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing here yet'**
+  String get homeTabEmptyTitle;
+
+  /// No description provided for @homeTabEmptySubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Pull down to refresh or switch back to For You.'**
+  String get homeTabEmptySubtitle;
+
+  /// No description provided for @homeSeeAll.
+  ///
+  /// In en, this message translates to:
+  /// **'See all'**
+  String get homeSeeAll;
+
+  /// No description provided for @homePlayingResume.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume'**
+  String get homePlayingResume;
 }
 
 class _AppLocalizationsDelegate

@@ -1449,4 +1449,32 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get feedbackDebugLogsSaveFailed =>
       'No se pudieron guardar los registros.';
+
+  @override
+  String get homeTabForYou => 'Para ti';
+
+  @override
+  String get homeTabTrending => 'Tendencias';
+
+  @override
+  String get homeTabReleases => 'Lanzamientos';
+
+  @override
+  String get homeTabMoods => 'Ánimo';
+
+  @override
+  String get homeQuickPicksTitle => 'Selección rápida';
+
+  @override
+  String get homeTabEmptyTitle => 'Aún no hay nada aquí';
+
+  @override
+  String get homeTabEmptySubtitle =>
+      'Desliza hacia abajo para actualizar o vuelve a Para ti.';
+
+  @override
+  String get homeSeeAll => 'Ver todo';
+
+  @override
+  String get homePlayingResume => 'Continuar';
 }
