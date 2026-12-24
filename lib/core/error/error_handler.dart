@@ -7,10 +7,13 @@ import 'package:orbitune/core/logging/app_logger.dart';
 /// Centralized crash recovery and failure-to-message translator.
 final class ErrorHandler {
   /// Creates an [ErrorHandler] backed by [logger].
-  ErrorHandler(this.logger);
+  ErrorHandler(this.logger, {this.onFatalError});
 
   /// Structured logger receiving captured errors and Flutter framework faults.
   final AppLogger logger;
+
+  /// Optional callback invoked after uncaught errors to flush/export logs.
+  Future<void> Function()? onFatalError;
 
   /// Executes [appRunner] inside a guarded zone with global error hooks.
   Future<void> runGuarded(FutureOr<void> Function() appRunner) async {
@@ -21,6 +24,10 @@ final class ErrorHandler {
         error: details.exception,
         stackTrace: details.stack,
       );
+      final hook = onFatalError;
+      if (hook != null) {
+        unawaited(hook());
+      }
       if (kDebugMode) {
         FlutterError.presentError(details);
       }
@@ -33,6 +40,10 @@ final class ErrorHandler {
         error: error,
         stackTrace: stack,
       );
+      final hook = onFatalError;
+      if (hook != null) {
+        unawaited(hook());
+      }
       return true;
     };
 
@@ -46,6 +57,10 @@ final class ErrorHandler {
         error: error,
         stackTrace: stack,
       );
+      final hook = onFatalError;
+      if (hook != null) {
+        unawaited(hook());
+      }
     });
   }
 

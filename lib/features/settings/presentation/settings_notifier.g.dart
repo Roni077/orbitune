@@ -97,7 +97,7 @@ final class SettingsNotifierProvider
   }
 }
 
-String _$settingsNotifierHash() => r'e32f2e3e4a0a00835e3db592e1f9cfe0fa696c85';
+String _$settingsNotifierHash() => r'f919c6587c6c11a3fb403320d886440dedf32618';
 
 /// Manages reactive [AppSettings] state and Settings screen actions.
 

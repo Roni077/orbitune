@@ -806,6 +806,7 @@ class _SettingsStorageScreenState extends ConsumerState<SettingsStorageScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final settings = ref.watch(settingsProvider);
     final notifier = ref.read(settingsProvider.notifier);
     final scheme = Theme.of(context).colorScheme;
 
@@ -848,6 +849,21 @@ class _SettingsStorageScreenState extends ConsumerState<SettingsStorageScreen> {
               title: Text(l10n.settingsImportBackup),
               subtitle: Text(l10n.settingsImportBackupSubtitle),
               onTap: () => _importBackup(context, ref, l10n),
+            ),
+            const Divider(height: 1),
+            SwitchListTile(
+              key: const ValueKey<String>('setting_auto_save_session_logs'),
+              secondary: const Icon(Icons.save_alt_rounded),
+              title: Text(l10n.settingsAutoSaveSessionLogs),
+              subtitle: Text(l10n.settingsAutoSaveSessionLogsSubtitle),
+              value: settings.autoSaveSessionLogs,
+              onChanged: (bool value) {
+                HapticFeedback.lightImpact();
+                notifier.updateSettings(
+                  (AppSettings s) => s.copyWith(autoSaveSessionLogs: value),
+                );
+                ref.read(sessionLogWriterProvider).setEnabled(value);
+              },
             ),
             const Divider(height: 1),
             ListTile(
@@ -918,9 +934,13 @@ class _SettingsStorageScreenState extends ConsumerState<SettingsStorageScreen> {
     ].join('\n');
 
     try {
-      final result = await ref
-          .read(debugLogExporterProvider)
-          .exportToDownloads(logger, header: header);
+      final exporter = ref.read(debugLogExporterProvider);
+      final nativeLogs = await exporter.drainNativeLogs();
+      final result = await exporter.exportToDownloads(
+        logger,
+        header: header,
+        nativeLogs: nativeLogs,
+      );
       if (!context.mounted) return;
       switch (result) {
         case Success<DebugLogExportResult>(:final value):
@@ -932,8 +952,9 @@ class _SettingsStorageScreenState extends ConsumerState<SettingsStorageScreen> {
                 action: SnackBarAction(
                   key: const ValueKey<String>('debug_logs_share_action'),
                   label: l10n.settingsShareDebugLogsAction,
-                  onPressed: () =>
-                      _shareDebugLogs(logger.exportText(header: header)),
+                  onPressed: () => _shareDebugLogs(
+                    logger.exportText(header: header, nativeLogs: nativeLogs),
+                  ),
                 ),
               ),
             );

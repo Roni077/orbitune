@@ -1423,6 +1423,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get commonLoadMore => 'Load more';
 
   @override
+  String get settingsAutoSaveSessionLogs => 'Auto-save session logs';
+
+  @override
+  String get settingsAutoSaveSessionLogsSubtitle =>
+      'Save redacted debug logs to Download/Orbitune after each session';
+
+  @override
   String get settingsExportDebugLogs => 'Save debug logs to Downloads';
 
   @override

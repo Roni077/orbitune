@@ -102,7 +102,8 @@ final class DualAudioPlaybackEngine {
   String? _lastRecordedTrackId;
   String? _playCountQualifiedTrackId;
   final Set<int> _unresolvedGaplessIndices = <int>{};
-  final List<AudioSource> _gaplessSources = <AudioSource>[];
+  final List<_LoadedGaplessEntry> _loadedGaplessEntries =
+      <_LoadedGaplessEntry>[];
   List<Track>? _unshuffledQueue;
   final Set<String> _manualQueueIds = <String>{};
   String? _standbyPreloadedTrackId;
@@ -218,9 +219,25 @@ final class DualAudioPlaybackEngine {
         if (!isActive() || idx == null || !_usesSingleGaplessQueue) {
           return;
         }
-        if (idx >= 0 && idx < state.queue.length && idx != state.currentIndex) {
-          _emit(state.copyWith(currentIndex: idx, position: Duration.zero));
-          unawaited(_recordPlayIfNeeded(state.queue[idx], completed: false));
+        final queueIdx = _queueIndexForPlayerIndex(idx);
+        if (queueIdx != null &&
+            queueIdx >= 0 &&
+            queueIdx < state.queue.length &&
+            queueIdx != state.currentIndex) {
+          _emit(
+            state.copyWith(currentIndex: queueIdx, position: Duration.zero),
+          );
+          unawaited(
+            _recordPlayIfNeeded(state.queue[queueIdx], completed: false),
+          );
+          if (_unresolvedGaplessIndices.isNotEmpty) {
+            unawaited(
+              _preResolveNextGaplessSources(
+                generation: _loadGeneration,
+                aroundIndex: queueIdx,
+              ),
+            );
+          }
         }
       }),
     );
@@ -430,16 +447,25 @@ final class DualAudioPlaybackEngine {
       );
 
       final sources = <AudioSource>[];
+      final loadedEntries = <_LoadedGaplessEntry>[];
+      var playerInitialIndex = 0;
       _unresolvedGaplessIndices.clear();
-      _gaplessSources.clear();
+      _loadedGaplessEntries.clear();
       for (var i = 0; i < tracks.length; i++) {
         if (i == targetIndex) {
-          sources.add(
-            await _sourceBuilder.buildAudioSource(
-              track: targetTrack,
-              resolved: targetSourceValue,
-              maxCacheSizeMb: _maxCacheSizeMb,
-              forceBoundedRanges: targetUseBounded,
+          playerInitialIndex = sources.length;
+          final source = await _sourceBuilder.buildAudioSource(
+            track: targetTrack,
+            resolved: targetSourceValue,
+            maxCacheSizeMb: _maxCacheSizeMb,
+            forceBoundedRanges: targetUseBounded,
+          );
+          sources.add(source);
+          loadedEntries.add(
+            _LoadedGaplessEntry(
+              queueIndex: i,
+              trackId: targetTrack.id,
+              source: source,
             ),
           );
           continue;
@@ -451,12 +477,6 @@ final class DualAudioPlaybackEngine {
             (item.streamUri == null || item.streamUri!.isEmpty);
         if (isLazyRemote) {
           _unresolvedGaplessIndices.add(i);
-          sources.add(
-            AudioSource.uri(
-              Uri.parse('https://invalid.orbitune.local/track'),
-              tag: item.toMediaItem(),
-            ),
-          );
           continue;
         }
 
@@ -466,45 +486,48 @@ final class DualAudioPlaybackEngine {
         }
         switch (resolved) {
           case Success<ResolvedTrackSource>(:final value):
-            sources.add(
-              await _sourceBuilder.buildAudioSource(
-                track: item,
-                resolved: value,
-                maxCacheSizeMb: _maxCacheSizeMb,
-                forceBoundedRanges: _shouldForceBoundedRanges(item, value),
+            final source = await _sourceBuilder.buildAudioSource(
+              track: item,
+              resolved: value,
+              maxCacheSizeMb: _maxCacheSizeMb,
+              forceBoundedRanges: _shouldForceBoundedRanges(item, value),
+            );
+            sources.add(source);
+            loadedEntries.add(
+              _LoadedGaplessEntry(
+                queueIndex: i,
+                trackId: item.id,
+                source: source,
               ),
             );
           case FailureResult<ResolvedTrackSource>():
             _unresolvedGaplessIndices.add(i);
-            sources.add(
-              AudioSource.uri(
-                Uri.parse(
-                  item.streamUri ?? 'https://invalid.orbitune.local/track',
-                ),
-                tag: item.toMediaItem(),
-              ),
-            );
         }
       }
 
       try {
         await _activePlayer.setVolume(_ducked ? 0.25 : 1.0);
         await _activePlayer.setSpeed(state.speed);
-        await _activePlayer.setLoopMode(_toEngineLoopMode(state.repeatMode));
+        await _activePlayer.setLoopMode(_effectivePlayerLoopMode());
         // Orbitune permutes the queue list itself when shuffle is active so
         // visible queue order always matches playback order.
         await _activePlayer.setShuffleModeEnabled(false);
         final duration = await _activePlayer.setAudioSources(
           sources,
-          initialIndex: targetIndex,
+          initialIndex: playerInitialIndex,
           initialPosition: initialPosition,
         );
-        _gaplessSources
-          ..clear()
-          ..addAll(sources);
         if (generation != _loadGeneration) {
           return const Result.success(null);
         }
+        _loadedGaplessEntries
+          ..clear()
+          ..addAll(loadedEntries);
+        await _reconcileLoadedEntriesWithQueue();
+        if (generation != _loadGeneration) {
+          return const Result.success(null);
+        }
+        await _activePlayer.setLoopMode(_effectivePlayerLoopMode());
         _emit(
           state.copyWith(
             duration: duration ?? targetTrack.duration,
@@ -524,7 +547,7 @@ final class DualAudioPlaybackEngine {
           unawaited(
             _preResolveNextGaplessSources(
               generation: generation,
-              aroundIndex: targetIndex,
+              aroundIndex: state.currentIndex,
             ),
           );
         }
@@ -626,19 +649,30 @@ final class DualAudioPlaybackEngine {
       if (_isDisposed ||
           generation != _loadGeneration ||
           !_usesSingleGaplessQueue ||
+          state.status == PlayerStatus.loading ||
           !_unresolvedGaplessIndices.contains(index) ||
           index >= state.queue.length) {
         continue;
       }
-      await _resolveAndSwapGaplessIndex(index, generation: generation);
+      final res = await _resolveAndInsertGaplessIndex(
+        index,
+        generation: generation,
+      );
+      if (res.isFailure) {
+        break;
+      }
     }
   }
 
-  Future<Result<void>> _resolveAndSwapGaplessIndex(
+  Future<Result<void>> _resolveAndInsertGaplessIndex(
     int index, {
     required int generation,
   }) async {
     if (index < 0 || index >= state.queue.length) {
+      return const Result.success(null);
+    }
+    if (_playerIndexForQueueIndex(index) != null) {
+      _unresolvedGaplessIndices.remove(index);
       return const Result.success(null);
     }
     final track = state.queue[index];
@@ -650,11 +684,15 @@ final class DualAudioPlaybackEngine {
       case FailureResult<ResolvedTrackSource>(:final failure):
         return Result.failure(failure);
       case Success<ResolvedTrackSource>(:final value):
+        final currentIdx = _findUnresolvedQueueIndex(index, track.id);
+        if (currentIdx == null) {
+          return const Result.success(null);
+        }
         final useBounded = _shouldForceBoundedRanges(track, value);
         final updatedTrack = _applyResolvedMetadata(
-          track,
+          state.queue[currentIdx],
           value,
-          queueIndex: index,
+          queueIndex: currentIdx,
           usedBoundedRanges: value.requiresBoundedRanges || useBounded,
         );
         final source = await _sourceBuilder.buildAudioSource(
@@ -663,18 +701,52 @@ final class DualAudioPlaybackEngine {
           maxCacheSizeMb: _maxCacheSizeMb,
           forceBoundedRanges: useBounded,
         );
-        if (_isDisposed || generation != _loadGeneration) {
+        if (_isDisposed ||
+            generation != _loadGeneration ||
+            !_usesSingleGaplessQueue ||
+            state.status == PlayerStatus.loading) {
           return const Result.success(null);
         }
-        if (index < 0 || index >= _gaplessSources.length) {
+        final insertIdx = _findUnresolvedQueueIndex(
+          currentIdx,
+          updatedTrack.id,
+        );
+        if (insertIdx == null) {
           return const Result.success(null);
         }
-        _unresolvedGaplessIndices.remove(index);
-        _gaplessSources[index] = source;
-        await _activePlayer.removeAudioSourceAt(index);
-        await _activePlayer.insertAudioSource(index, source);
+        final insertSlot = _playerInsertSlotForQueueIndex(insertIdx);
+        _unresolvedGaplessIndices.remove(insertIdx);
+        _loadedGaplessEntries.insert(
+          insertSlot,
+          _LoadedGaplessEntry(
+            queueIndex: insertIdx,
+            trackId: updatedTrack.id,
+            source: source,
+          ),
+        );
+        await _activePlayer.insertAudioSource(insertSlot, source);
+        if (_unresolvedGaplessIndices.isEmpty &&
+            state.repeatMode == OrbituneRepeatMode.all) {
+          await _activePlayer.setLoopMode(EngineLoopMode.all);
+        }
         return const Result.success(null);
     }
+  }
+
+  int? _findUnresolvedQueueIndex(int preferredIndex, String trackId) {
+    if (preferredIndex >= 0 &&
+        preferredIndex < state.queue.length &&
+        state.queue[preferredIndex].id == trackId &&
+        _playerIndexForQueueIndex(preferredIndex) == null) {
+      return preferredIndex;
+    }
+    for (var i = 0; i < state.queue.length; i++) {
+      if (state.queue[i].id == trackId &&
+          _playerIndexForQueueIndex(i) == null) {
+        return i;
+      }
+    }
+    return null;
   }
 
   Future<Result<ResolvedTrackSource>> _resolveWithTimeout(
@@ -729,10 +801,133 @@ final class DualAudioPlaybackEngine {
     );
   }
 
-  AudioSource _placeholderAudioSource(Track track) => AudioSource.uri(
-    Uri.parse('https://invalid.orbitune.local/track'),
-    tag: track.toMediaItem(),
-  );
+  int? _queueIndexForPlayerIndex(int playerIndex) {
+    if (playerIndex < 0 || playerIndex >= _loadedGaplessEntries.length) {
+      return null;
+    }
+    return _loadedGaplessEntries[playerIndex].queueIndex;
+  }
+
+  int? _playerIndexForQueueIndex(int queueIndex) {
+    for (var i = 0; i < _loadedGaplessEntries.length; i++) {
+      if (_loadedGaplessEntries[i].queueIndex == queueIndex) {
+        return i;
+      }
+    }
+    return null;
+  }
+
+  int _playerInsertSlotForQueueIndex(int queueIndex) {
+    for (var i = 0; i < _loadedGaplessEntries.length; i++) {
+      if (_loadedGaplessEntries[i].queueIndex >= queueIndex) {
+        return i;
+      }
+    }
+    return _loadedGaplessEntries.length;
+  }
+
+  EngineLoopMode _effectivePlayerLoopMode() {
+    if (_usesSingleGaplessQueue &&
+        state.repeatMode == OrbituneRepeatMode.all &&
+        _unresolvedGaplessIndices.isNotEmpty) {
+      return EngineLoopMode.off;
+    }
+    return _toEngineLoopMode(state.repeatMode);
+  }
+
+  Future<void> _reconcileLoadedEntriesWithQueue() async {
+    final queue = state.queue;
+    final usedQueueIndices = <int>{};
+    final removedPlayerSlots = <int>[];
+
+    for (var slot = 0; slot < _loadedGaplessEntries.length; slot++) {
+      final entry = _loadedGaplessEntries[slot];
+      var matched = -1;
+      if (entry.queueIndex >= 0 &&
+          entry.queueIndex < queue.length &&
+          !usedQueueIndices.contains(entry.queueIndex) &&
+          queue[entry.queueIndex].id == entry.trackId) {
+        matched = entry.queueIndex;
+      } else {
+        for (var qi = 0; qi < queue.length; qi++) {
+          if (!usedQueueIndices.contains(qi) && queue[qi].id == entry.trackId) {
+            matched = qi;
+            break;
+          }
+        }
+      }
+      if (matched == -1) {
+        removedPlayerSlots.add(slot);
+      } else {
+        entry.queueIndex = matched;
+        usedQueueIndices.add(matched);
+      }
+    }
+
+    for (var i = removedPlayerSlots.length - 1; i >= 0; i--) {
+      final slot = removedPlayerSlots[i];
+      _loadedGaplessEntries.removeAt(slot);
+      await _activePlayer.removeAudioSourceAt(slot);
+    }
+
+    await _sortLoadedEntriesByQueueIndex();
+
+    _unresolvedGaplessIndices
+      ..clear()
+      ..addAll(<int>[
+        for (var qi = 0; qi < queue.length; qi++)
+          if (!usedQueueIndices.contains(qi)) qi,
+      ]);
+  }
+
+  Future<void> _sortLoadedEntriesByQueueIndex() async {
+    for (var i = 0; i < _loadedGaplessEntries.length; i++) {
+      var minSlot = i;
+      for (var j = i + 1; j < _loadedGaplessEntries.length; j++) {
+        if (_loadedGaplessEntries[j].queueIndex <
+            _loadedGaplessEntries[minSlot].queueIndex) {
+          minSlot = j;
+        }
+      }
+      if (minSlot != i) {
+        final moved = _loadedGaplessEntries.removeAt(minSlot);
+        _loadedGaplessEntries.insert(i, moved);
+        await _activePlayer.moveAudioSource(minSlot, i);
+      }
+    }
+  }
+
+  void _shiftLoadedEntriesOnInsert(int insertAt) {
+    for (final entry in _loadedGaplessEntries) {
+      if (entry.queueIndex >= insertAt) {
+        entry.queueIndex += 1;
+      }
+    }
+  }
+
+  void _shiftLoadedEntriesOnRemove(int removedAt) {
+    for (final entry in _loadedGaplessEntries) {
+      if (entry.queueIndex > removedAt) {
+        entry.queueIndex -= 1;
+      }
+    }
+  }
+
+  void _shiftLoadedEntriesOnMove(int oldIndex, int newIndex) {
+    if (oldIndex == newIndex) {
+      return;
+    }
+    for (final entry in _loadedGaplessEntries) {
+      final idx = entry.queueIndex;
+      if (idx == oldIndex) {
+        entry.queueIndex = newIndex;
+      } else if (oldIndex < idx && newIndex >= idx) {
+        entry.queueIndex = idx - 1;
+      } else if (oldIndex > idx && newIndex <= idx) {
+        entry.queueIndex = idx + 1;
+      }
+    }
+  }
 
   void _shiftUnresolvedOnInsert(int insertAt) {
     if (_unresolvedGaplessIndices.isEmpty) {
@@ -973,7 +1168,8 @@ final class DualAudioPlaybackEngine {
 
     if (_usesSingleGaplessQueue && state.status != PlayerStatus.error) {
       final generation = _loadGeneration;
-      if (_unresolvedGaplessIndices.contains(index)) {
+      var playerSlot = _playerIndexForQueueIndex(index);
+      if (playerSlot == null) {
         _emit(
           state.copyWith(
             currentIndex: index,
@@ -985,7 +1181,7 @@ final class DualAudioPlaybackEngine {
             liveStreamTitle: null,
           ),
         );
-        final swapRes = await _resolveAndSwapGaplessIndex(
+        final swapRes = await _resolveAndInsertGaplessIndex(
           index,
           generation: generation,
         );
@@ -1002,15 +1198,17 @@ final class DualAudioPlaybackEngine {
           );
           return Result.failure(failure);
         }
-        _emit(state.copyWith(status: PlayerStatus.ready));
-        if (_unresolvedGaplessIndices.isNotEmpty) {
-          unawaited(
-            _preResolveNextGaplessSources(
-              generation: generation,
-              aroundIndex: index,
-            ),
+        playerSlot = _playerIndexForQueueIndex(index);
+        if (playerSlot == null) {
+          return _loadCurrentMode(
+            tracks: state.queue,
+            targetIndex: index,
+            initialPosition: initialPosition,
+            generation: generation,
+            autoPlay: autoPlay,
           );
         }
+        _emit(state.copyWith(status: PlayerStatus.ready));
       } else {
         _emit(
           state.copyWith(
@@ -1022,9 +1220,17 @@ final class DualAudioPlaybackEngine {
           ),
         );
       }
-      await _activePlayer.seek(initialPosition, index: index);
+      await _activePlayer.seek(initialPosition, index: playerSlot);
       if (autoPlay && !state.playing) {
         _startPlaybackFireAndForget(generation: generation);
+      }
+      if (_unresolvedGaplessIndices.isNotEmpty) {
+        unawaited(
+          _preResolveNextGaplessSources(
+            generation: generation,
+            aroundIndex: index,
+          ),
+        );
       }
       await _recordPlayIfNeeded(target, completed: false);
       return const Result.success(null);
@@ -1194,30 +1400,37 @@ final class DualAudioPlaybackEngine {
     List<Track> oldQueue,
     List<Track> newQueue,
   ) async {
-    if (oldQueue.length != newQueue.length ||
-        _gaplessSources.length != oldQueue.length) {
+    if (oldQueue.length != newQueue.length || _loadedGaplessEntries.isEmpty) {
       return;
     }
-    final working = List<Track>.of(oldQueue);
-    for (var target = 0; target < newQueue.length; target++) {
-      final wantedId = newQueue[target].id;
-      if (working[target].id == wantedId) continue;
-      final found = working.indexWhere((Track t) => t.id == wantedId, target);
-      if (found == -1 || found == target) continue;
-      final movedTrack = working.removeAt(found);
-      working.insert(target, movedTrack);
-      final movedSource = _gaplessSources.removeAt(found);
-      _gaplessSources.insert(target, movedSource);
-      _shiftUnresolvedOnMove(found, target);
-      await _activePlayer.moveAudioSource(found, target);
+    final usedNewIndices = <int>{};
+    for (final entry in _loadedGaplessEntries) {
+      var matched = -1;
+      for (var i = 0; i < newQueue.length; i++) {
+        if (!usedNewIndices.contains(i) && newQueue[i].id == entry.trackId) {
+          matched = i;
+          break;
+        }
+      }
+      if (matched != -1) {
+        entry.queueIndex = matched;
+        usedNewIndices.add(matched);
+      }
     }
+    await _sortLoadedEntriesByQueueIndex();
+    _unresolvedGaplessIndices
+      ..clear()
+      ..addAll(<int>[
+        for (var i = 0; i < newQueue.length; i++)
+          if (!usedNewIndices.contains(i)) i,
+      ]);
   }
 
   /// Sets repeat mode (`off`, `one`, `all`).
   Future<void> setRepeatMode(OrbituneRepeatMode mode) async {
     _emit(state.copyWith(repeatMode: mode));
     if (_usesSingleGaplessQueue) {
-      await _activePlayer.setLoopMode(_toEngineLoopMode(mode));
+      await _activePlayer.setLoopMode(_effectivePlayerLoopMode());
     } else {
       await _activePlayer.setLoopMode(
         mode == OrbituneRepeatMode.one
@@ -1272,20 +1485,24 @@ final class DualAudioPlaybackEngine {
     if (_usesSingleGaplessQueue) {
       _shiftUnresolvedOnInsert(insertAt);
       _unresolvedGaplessIndices.add(insertAt);
-      final placeholder = _placeholderAudioSource(track);
-      if (insertAt <= _gaplessSources.length) {
-        _gaplessSources.insert(insertAt, placeholder);
-      } else {
-        _gaplessSources.add(placeholder);
-      }
       if (state.status != PlayerStatus.loading) {
-        await _activePlayer.insertAudioSource(insertAt, placeholder);
-        unawaited(
-          _preResolveNextGaplessSources(
+        _shiftLoadedEntriesOnInsert(insertAt);
+        if (state.repeatMode == OrbituneRepeatMode.all) {
+          await _activePlayer.setLoopMode(_effectivePlayerLoopMode());
+        }
+        if (track.sourceType != TrackSourceType.youtubeMusic) {
+          await _resolveAndInsertGaplessIndex(
+            insertAt,
             generation: _loadGeneration,
-            aroundIndex: state.currentIndex,
-          ),
-        );
+          );
+        } else {
+          unawaited(
+            _preResolveNextGaplessSources(
+              generation: _loadGeneration,
+              aroundIndex: state.currentIndex,
+            ),
+          );
+        }
       }
     } else {
       _clearStandbyPreloadMarker();
@@ -1325,11 +1542,16 @@ final class DualAudioPlaybackEngine {
 
     if (_usesSingleGaplessQueue) {
       _unresolvedGaplessIndices.add(insertAt);
-      final placeholder = _placeholderAudioSource(track);
-      _gaplessSources.add(placeholder);
       if (state.status != PlayerStatus.loading) {
-        await _activePlayer.addAudioSource(placeholder);
-        if (insertAt <= state.currentIndex + 2) {
+        if (state.repeatMode == OrbituneRepeatMode.all) {
+          await _activePlayer.setLoopMode(_effectivePlayerLoopMode());
+        }
+        if (track.sourceType != TrackSourceType.youtubeMusic) {
+          await _resolveAndInsertGaplessIndex(
+            insertAt,
+            generation: _loadGeneration,
+          );
+        } else if (insertAt <= state.currentIndex + 2) {
           unawaited(
             _preResolveNextGaplessSources(
               generation: _loadGeneration,
@@ -1376,11 +1598,30 @@ final class DualAudioPlaybackEngine {
     );
 
     if (_usesSingleGaplessQueue) {
+      final playerSlot = _playerIndexForQueueIndex(index);
       _shiftUnresolvedOnRemove(index);
-      if (index < _gaplessSources.length) {
-        _gaplessSources.removeAt(index);
+      _shiftLoadedEntriesOnRemove(index);
+      if (playerSlot != null) {
+        _loadedGaplessEntries.removeAt(playerSlot);
+        if (_loadedGaplessEntries.isEmpty && updated.isNotEmpty) {
+          final generation = ++_loadGeneration;
+          await _loadCurrentMode(
+            tracks: updated,
+            targetIndex: nextIndex,
+            initialPosition: Duration.zero,
+            generation: generation,
+            autoPlay: state.playing,
+          );
+        } else {
+          await _activePlayer.removeAudioSourceAt(playerSlot);
+          if (_unresolvedGaplessIndices.isEmpty &&
+              state.repeatMode == OrbituneRepeatMode.all) {
+            await _activePlayer.setLoopMode(EngineLoopMode.all);
+          }
+        }
+      } else if (wasCurrent) {
+        await skipToIndex(nextIndex, autoPlay: state.playing);
       }
-      await _activePlayer.removeAudioSourceAt(index);
     } else if (wasCurrent) {
       await skipToIndex(nextIndex, autoPlay: state.playing);
     }
@@ -1419,12 +1660,8 @@ final class DualAudioPlaybackEngine {
 
     if (_usesSingleGaplessQueue) {
       _shiftUnresolvedOnMove(oldIndex, newIndex);
-      if (oldIndex < _gaplessSources.length &&
-          newIndex < _gaplessSources.length) {
-        final movedSource = _gaplessSources.removeAt(oldIndex);
-        _gaplessSources.insert(newIndex, movedSource);
-      }
-      await _activePlayer.moveAudioSource(oldIndex, newIndex);
+      _shiftLoadedEntriesOnMove(oldIndex, newIndex);
+      await _sortLoadedEntriesByQueueIndex();
     }
   }
 
@@ -1434,7 +1671,7 @@ final class DualAudioPlaybackEngine {
     await _cancelCrossfade();
     _clearStandbyPreloadMarker();
     _unresolvedGaplessIndices.clear();
-    _gaplessSources.clear();
+    _loadedGaplessEntries.clear();
     _unshuffledQueue = null;
     _manualQueueIds.clear();
     _reconnectAttemptsByTrackId.clear();
@@ -1723,6 +1960,13 @@ final class DualAudioPlaybackEngine {
     }
 
     if (_usesSingleGaplessQueue) {
+      final nextIndex = _computeNextIndex(ignoreRepeatOne: false);
+      if (nextIndex != null &&
+          nextIndex != state.currentIndex &&
+          _playerIndexForQueueIndex(nextIndex) == null) {
+        await skipToIndex(nextIndex, autoPlay: true);
+        return;
+      }
       _emit(state.copyWith(playing: false, status: PlayerStatus.completed));
       return;
     }
@@ -1740,6 +1984,53 @@ final class DualAudioPlaybackEngine {
     if (track == null) {
       return;
     }
+    if (error is EnginePlaybackException &&
+        error.index != null &&
+        _usesSingleGaplessQueue) {
+      final errorQueueIndex = _queueIndexForPlayerIndex(error.index!);
+      final isAdjacentLoaded =
+          errorQueueIndex != null && errorQueueIndex != state.currentIndex;
+      final isUnresolvedIndex =
+          errorQueueIndex == null &&
+          _unresolvedGaplessIndices.contains(error.index!);
+      if (isAdjacentLoaded || isUnresolvedIndex) {
+        _logger.warning(
+          'AudioEngine',
+          'Ignoring non-active playback error '
+              'code=${error.code} playerIndex=${error.index} '
+              'queueIndex=$errorQueueIndex currentIndex=${state.currentIndex} '
+              'state=${error.processingState.name} message=${error.message}',
+        );
+        if (isAdjacentLoaded) {
+          final slot = error.index!;
+          if (slot >= 0 && slot < _loadedGaplessEntries.length) {
+            _loadedGaplessEntries.removeAt(slot);
+            _unresolvedGaplessIndices.add(errorQueueIndex);
+            try {
+              await _activePlayer.removeAudioSourceAt(slot);
+            } catch (removeError) {
+              _logger.debug(
+                'AudioEngine',
+                'Failed removing errored adjacent source at slot=$slot: '
+                    '$removeError',
+              );
+            }
+          }
+        }
+        final retryIndex = errorQueueIndex ?? error.index!;
+        if (_unresolvedGaplessIndices.contains(retryIndex) &&
+            retryIndex != state.currentIndex &&
+            retryIndex < state.queue.length) {
+          unawaited(
+            _resolveAndInsertGaplessIndex(
+              retryIndex,
+              generation: _loadGeneration,
+            ),
+          );
+        }
+        return;
+      }
+    }
     await _failAndRecoverOrReturn(
       error,
       StackTrace.current,
@@ -1756,13 +2047,18 @@ final class DualAudioPlaybackEngine {
     required Duration resumePosition,
     required bool autoPlay,
   }) async {
-    _logger.warning('AudioEngine', 'Playback error on ${track.id}: $error');
+    var lastError = error;
+    final initialMeta = _lastResolvedMeta[track.id];
+    _logger.warning(
+      'AudioEngine',
+      'Playback error trackId=${track.id} '
+          '${_formatPlaybackErrorDetails(error, track, initialMeta, resumePosition, _reconnectAttemptsByTrackId[track.id] ?? 0)}',
+    );
     _logger.debug('AudioEngine', stack.toString());
 
     if (track.isRemoteSource && !_isReconnecting) {
       _isReconnecting = true;
       final generation = _loadGeneration;
-      var lastError = error;
       var usedAttempts = _reconnectAttemptsByTrackId[track.id] ?? 0;
 
       if (usedAttempts >= AppConstants.maxReconnectAttempts) {
@@ -1828,16 +2124,25 @@ final class DualAudioPlaybackEngine {
             if (_usesSingleGaplessQueue && state.queue.length > 1) {
               final idx = state.currentIndex.clamp(0, state.queue.length - 1);
               final rebuiltSources = <AudioSource>[];
+              final rebuiltEntries = <_LoadedGaplessEntry>[];
               final rebuiltUnresolved = <int>{};
+              var playerInitialIndex = 0;
               for (var i = 0; i < state.queue.length; i++) {
                 if (i == idx) {
+                  playerInitialIndex = rebuiltSources.length;
                   rebuiltSources.add(source);
+                  rebuiltEntries.add(
+                    _LoadedGaplessEntry(
+                      queueIndex: i,
+                      trackId: enrichedTrack.id,
+                      source: source,
+                    ),
+                  );
                   continue;
                 }
                 final item = state.queue[i];
                 if (item.sourceType == TrackSourceType.youtubeMusic) {
                   rebuiltUnresolved.add(i);
-                  rebuiltSources.add(_placeholderAudioSource(item));
                   continue;
                 }
                 final itemResolved = await _resolveWithTimeout(item);
@@ -1848,38 +2153,45 @@ final class DualAudioPlaybackEngine {
                 if (itemResolved case Success<ResolvedTrackSource>(
                   value: final itemSourceVal,
                 )) {
-                  rebuiltSources.add(
-                    await _sourceBuilder.buildAudioSource(
-                      track: item,
-                      resolved: itemSourceVal,
-                      maxCacheSizeMb: _maxCacheSizeMb,
-                      forceBoundedRanges: _shouldForceBoundedRanges(
-                        item,
-                        itemSourceVal,
-                      ),
+                  final itemSource = await _sourceBuilder.buildAudioSource(
+                    track: item,
+                    resolved: itemSourceVal,
+                    maxCacheSizeMb: _maxCacheSizeMb,
+                    forceBoundedRanges: _shouldForceBoundedRanges(
+                      item,
+                      itemSourceVal,
+                    ),
+                  );
+                  rebuiltSources.add(itemSource);
+                  rebuiltEntries.add(
+                    _LoadedGaplessEntry(
+                      queueIndex: i,
+                      trackId: item.id,
+                      source: itemSource,
                     ),
                   );
                 } else {
                   rebuiltUnresolved.add(i);
-                  rebuiltSources.add(_placeholderAudioSource(item));
                 }
               }
               duration = await _activePlayer.setAudioSources(
                 rebuiltSources,
-                initialIndex: idx,
+                initialIndex: playerInitialIndex,
                 initialPosition: targetPos,
               );
               _unresolvedGaplessIndices
                 ..clear()
                 ..addAll(rebuiltUnresolved);
-              _gaplessSources
+              _loadedGaplessEntries
                 ..clear()
-                ..addAll(rebuiltSources);
+                ..addAll(rebuiltEntries);
+              await _reconcileLoadedEntriesWithQueue();
+              await _activePlayer.setLoopMode(_effectivePlayerLoopMode());
               if (_unresolvedGaplessIndices.isNotEmpty) {
                 unawaited(
                   _preResolveNextGaplessSources(
                     generation: generation,
-                    aroundIndex: idx,
+                    aroundIndex: state.currentIndex,
                   ),
                 );
               }
@@ -1889,6 +2201,18 @@ final class DualAudioPlaybackEngine {
                 initialIndex: 0,
                 initialPosition: targetPos,
               );
+              _loadedGaplessEntries
+                ..clear()
+                ..add(
+                  _LoadedGaplessEntry(
+                    queueIndex: state.currentIndex.clamp(
+                      0,
+                      state.queue.isEmpty ? 0 : state.queue.length - 1,
+                    ),
+                    trackId: enrichedTrack.id,
+                    source: source,
+                  ),
+                );
             }
             _isReconnecting = false;
             _logger.info(
@@ -1932,6 +2256,13 @@ final class DualAudioPlaybackEngine {
       _isReconnecting = false;
     }
 
+    final finalMeta = _lastResolvedMeta[track.id];
+    final finalAttempts = _reconnectAttemptsByTrackId[track.id] ?? 0;
+    _logger.warning(
+      'AudioEngine',
+      'Playback failed trackId=${track.id} '
+          '${_formatPlaybackErrorDetails(lastError, track, finalMeta, resumePosition, finalAttempts)}',
+    );
     final failure = error is AppFailure
         ? error
         : NetworkFailure(
@@ -2187,9 +2518,49 @@ final class DualAudioPlaybackEngine {
         text.contains('codec');
   }
 
-  static bool _isRangeOrForbiddenError(Object error) {
+  String _formatPlaybackErrorDetails(
+    Object error,
+    Track track,
+    ({String? clientName, AudioCodec codec, bool usedBoundedRanges})? meta,
+    Duration pos,
+    int attempt,
+  ) {
+    final code = error is EnginePlaybackException ? error.code : null;
+    final index = error is EnginePlaybackException ? error.index : null;
+    final errState = error is EnginePlaybackException
+        ? error.processingState.name
+        : state.status.name;
+    final message = error is EnginePlaybackException
+        ? (error.message ?? '<none>')
+        : error.toString();
+    final transport = meta?.usedBoundedRanges == true
+        ? 'boundedRange'
+        : 'directUri';
+    return 'code=$code index=$index state=$errState message=$message '
+        'client=${meta?.clientName ?? "<none>"} '
+        'codec=${meta?.codec.name ?? track.codec.name} '
+        'transport=$transport '
+        'posMs=${pos.inMilliseconds} '
+        'durMs=${state.duration.inMilliseconds} '
+        'bufferedMs=${state.bufferedPosition.inMilliseconds} '
+        'attempt=$attempt/${AppConstants.maxReconnectAttempts}';
+  }
+
+  static bool _isRangeOrForbiddenError(
+    Object error, {
+    bool isYouTubeDirectUri = false,
+  }) {
     if (error is EnginePlaybackException) {
       if (error.code == 2003 || error.code == 2004) {
+        return true;
+      }
+      if (isYouTubeDirectUri &&
+          (error.code == 2000 || error.code == 2001 || error.code == 2002)) {
+        return true;
+      }
+      if (isYouTubeDirectUri &&
+          error.code == 0 &&
+          (error.message?.toLowerCase().contains('source error') ?? false)) {
         return true;
       }
     }
@@ -2199,17 +2570,20 @@ final class DualAudioPlaybackEngine {
         text.contains('forbidden') ||
         text.contains('range') ||
         text.contains('invalid response code') ||
-        text.contains('requested range not satisfiable');
+        text.contains('requested range not satisfiable') ||
+        (isYouTubeDirectUri && text.contains('source error'));
   }
 
   void _reportTrackFailure(Track track, Object error) {
     final lastMeta = _lastResolvedMeta[track.id];
     final isDecoderError = _isDecoderOrFormatError(error);
     final codecToBlacklist = isDecoderError ? lastMeta?.codec : null;
+    final isYouTubeDirectUri =
+        track.sourceType == TrackSourceType.youtubeMusic &&
+        !(lastMeta?.usedBoundedRanges ?? false);
 
-    if (track.sourceType == TrackSourceType.youtubeMusic &&
-        !(lastMeta?.usedBoundedRanges ?? false) &&
-        _isRangeOrForbiddenError(error)) {
+    if (isYouTubeDirectUri &&
+        _isRangeOrForbiddenError(error, isYouTubeDirectUri: true)) {
       _markBoundedRangeFallback(track);
       _logger.info(
         'AudioEngine',
@@ -2293,4 +2667,16 @@ final class DualAudioPlaybackEngine {
     await _secondaryPlayer.dispose();
     await _stateSubject.close();
   }
+}
+
+final class _LoadedGaplessEntry {
+  _LoadedGaplessEntry({
+    required this.queueIndex,
+    required this.trackId,
+    required this.source,
+  });
+
+  int queueIndex;
+  final String trackId;
+  final AudioSource source;
 }

@@ -31,6 +31,8 @@ class DebugLogExportChannel(
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "saveToDownloads" -> handleSaveToDownloads(call, result)
+            "drainNativeLogs" -> result.success(NativeLogBuffer.drain())
+            "deleteExportedLog" -> handleDeleteExportedLog(call, result)
             else -> result.notImplemented()
         }
     }
@@ -45,6 +47,7 @@ class DebugLogExportChannel(
     ) {
         val rawName = call.argument<String>("fileName")
         val content = call.argument<String>("content")
+        val existingUri = call.argument<String>("existingUri")?.trim()
         if (content == null) {
             result.error("INVALID_ARGS", "Missing debug log content.", null)
             return
@@ -55,14 +58,18 @@ class DebugLogExportChannel(
         executor.execute {
             try {
                 val payload = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    writeViaMediaStore(safeName, bytes)
+                    writeViaMediaStore(safeName, bytes, existingUri)
                 } else {
-                    writeLegacyDownloads(safeName, bytes)
+                    writeLegacyDownloads(safeName, bytes, existingUri)
                 }
-                Log.d(TAG, "Saved debug log: ${payload["displayPath"]} (${bytes.size} bytes)")
+                val message = "Saved debug log: ${payload["displayPath"]} (${bytes.size} bytes, inPlace=${payload["updatedInPlace"] == true})"
+                Log.d(TAG, message)
+                NativeLogBuffer.record(TAG, "DEBUG", message)
                 mainHandler.post { result.success(payload) }
             } catch (error: Throwable) {
-                Log.w(TAG, "Failed to export debug log $safeName: ${error.message}", error)
+                val message = "Failed to export debug log $safeName: ${error.message}"
+                Log.w(TAG, message, error)
+                NativeLogBuffer.record(TAG, "WARNING", message)
                 mainHandler.post {
                     result.error(
                         "LOG_EXPORT_ERROR",
@@ -74,12 +81,92 @@ class DebugLogExportChannel(
         }
     }
 
+    private fun handleDeleteExportedLog(
+        call: MethodCall,
+        result: MethodChannel.Result,
+    ) {
+        val rawUri = call.argument<String>("uri")?.trim().orEmpty()
+        if (rawUri.isEmpty()) {
+            result.success(false)
+            return
+        }
+
+        executor.execute {
+            val deleted = try {
+                val uri = Uri.parse(rawUri)
+                when (uri.scheme?.lowercase()) {
+                    "content" -> context.contentResolver.delete(uri, null, null) > 0
+                    "file" -> {
+                        val path = uri.path
+                        if (path.isNullOrEmpty()) {
+                            false
+                        } else {
+                            val candidate = File(path)
+                            if (isAllowedLegacyLogFile(candidate) && candidate.exists()) {
+                                candidate.delete()
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                    else -> false
+                }
+            } catch (error: Throwable) {
+                val message = "Failed to delete exported log $rawUri: ${error.message}"
+                Log.w(TAG, message, error)
+                NativeLogBuffer.record(TAG, "WARNING", message)
+                false
+            }
+            mainHandler.post { result.success(deleted) }
+        }
+    }
+
     private fun writeViaMediaStore(
         safeName: String,
         bytes: ByteArray,
+        existingUri: String?,
     ): Map<String, Any?> {
         val resolver = context.contentResolver
         val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$SUBDIR"
+
+        if (!existingUri.isNullOrEmpty()) {
+            val parsed = runCatching { Uri.parse(existingUri) }.getOrNull()
+            if (parsed != null && parsed.scheme?.lowercase() == "content") {
+                try {
+                    val pendingValues = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val markedPending = runCatching {
+                        resolver.update(parsed, pendingValues, null, null) > 0
+                    }.getOrDefault(false)
+                    try {
+                        resolver.openOutputStream(parsed, "rwt")?.use { output ->
+                            output.write(bytes)
+                            output.flush()
+                        } ?: throw IOException("Unable to open output stream for $parsed.")
+                    } finally {
+                        if (markedPending) {
+                            runCatching {
+                                pendingValues.clear()
+                                pendingValues.put(MediaStore.Downloads.IS_PENDING, 0)
+                                resolver.update(parsed, pendingValues, null, null)
+                            }
+                        }
+                    }
+                    return mapOf(
+                        "uri" to parsed.toString(),
+                        "displayPath" to "$relativePath/$safeName",
+                        "bytesWritten" to bytes.size,
+                        "updatedInPlace" to true,
+                    )
+                } catch (error: Throwable) {
+                    val message = "In-place MediaStore update failed for $existingUri; creating fresh entry: ${error.message}"
+                    Log.w(TAG, message)
+                    NativeLogBuffer.record(TAG, "WARNING", message)
+                }
+            }
+        }
+
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, safeName)
             put(MediaStore.Downloads.MIME_TYPE, "text/plain")
@@ -107,6 +194,7 @@ class DebugLogExportChannel(
             "uri" to uri.toString(),
             "displayPath" to "$relativePath/$safeName",
             "bytesWritten" to bytes.size,
+            "updatedInPlace" to false,
         )
     }
 
@@ -114,7 +202,36 @@ class DebugLogExportChannel(
     private fun writeLegacyDownloads(
         safeName: String,
         bytes: ByteArray,
+        existingUri: String?,
     ): Map<String, Any?> {
+        if (!existingUri.isNullOrEmpty()) {
+            val parsed = runCatching { Uri.parse(existingUri) }.getOrNull()
+            val path = parsed?.path
+            if (parsed != null && parsed.scheme?.lowercase() == "file" && !path.isNullOrEmpty()) {
+                val existingFile = File(path)
+                if (isAllowedLegacyLogFile(existingFile)) {
+                    try {
+                        existingFile.parentFile?.let { parent ->
+                            if (!parent.exists()) {
+                                parent.mkdirs()
+                            }
+                        }
+                        existingFile.writeBytes(bytes)
+                        return mapOf(
+                            "uri" to Uri.fromFile(existingFile).toString(),
+                            "displayPath" to existingFile.absolutePath,
+                            "bytesWritten" to bytes.size,
+                            "updatedInPlace" to true,
+                        )
+                    } catch (error: Throwable) {
+                        val message = "In-place legacy log update failed for $existingUri: ${error.message}"
+                        Log.w(TAG, message)
+                        NativeLogBuffer.record(TAG, "WARNING", message)
+                    }
+                }
+            }
+        }
+
         val publicDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             SUBDIR,
@@ -127,11 +244,10 @@ class DebugLogExportChannel(
             candidate.writeBytes(bytes)
             candidate
         } catch (error: Throwable) {
-            Log.w(
-                TAG,
-                "Public Downloads unavailable on API ${Build.VERSION.SDK_INT}; " +
-                    "falling back to app-specific Downloads: ${error.message}",
-            )
+            val message = "Public Downloads unavailable on API ${Build.VERSION.SDK_INT}; " +
+                "falling back to app-specific Downloads: ${error.message}"
+            Log.w(TAG, message)
+            NativeLogBuffer.record(TAG, "WARNING", message)
             val appDownloadsBase = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 ?: context.filesDir
             val fallbackDir = File(appDownloadsBase, SUBDIR)
@@ -147,7 +263,22 @@ class DebugLogExportChannel(
             "uri" to Uri.fromFile(targetFile).toString(),
             "displayPath" to targetFile.absolutePath,
             "bytesWritten" to bytes.size,
+            "updatedInPlace" to false,
         )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isAllowedLegacyLogFile(file: File): Boolean {
+        val candidateParent = runCatching { file.parentFile?.canonicalPath }.getOrNull() ?: return false
+        val allowedDirs = listOfNotNull(
+            File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                SUBDIR,
+            ),
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, SUBDIR) },
+            File(context.filesDir, SUBDIR),
+        ).mapNotNull { runCatching { it.canonicalPath }.getOrNull() }
+        return allowedDirs.any { it == candidateParent }
     }
 
     private fun sanitizeFileName(rawName: String?): String {

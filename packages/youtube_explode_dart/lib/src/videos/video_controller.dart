@@ -8,6 +8,17 @@ import '../reverse_engineering/player/player_response.dart';
 
 @internal
 class VideoController {
+  static const Map<String, String> _clientNameIds = {
+    'WEB': '1',
+    'MWEB': '2',
+    'ANDROID': '3',
+    'IOS': '5',
+    'TVHTML5': '7',
+    'WEB_EMBEDDED_PLAYER': '56',
+    'MEDIA_CONNECT_FRONTEND': '86',
+    'VISIONOS': '101',
+  };
+
   @protected
   final YoutubeHttpClient httpClient;
 
@@ -21,11 +32,20 @@ class VideoController {
     assert(payload['context']!['client'] != null,
         'client must contain a context.client');
 
-    final userAgent = payload['context']!['client']!['userAgent'] as String?;
+    final rawContext = payload['context'] as Map<String, dynamic>;
+    final rawClient = rawContext['client'] as Map<String, dynamic>;
+    final clientContext = Map<String, dynamic>.from(rawClient);
+    final context = <String, dynamic>{
+      ...rawContext,
+      'client': clientContext,
+    };
+
+    final userAgent = clientContext['userAgent'] as String?;
     final ytCfg = watchPage?.ytCfg;
 
-    final body = {
+    final body = <String, dynamic>{
       ...payload,
+      'context': context,
       'videoId': videoId.value,
       if (ytCfg?.containsKey('STS') ?? false)
         'playbackContext': {
@@ -35,19 +55,23 @@ class VideoController {
           }
         }
     };
-    if (body['context']!['client']['clientName'] == 'IOS') {
-      body['context']!['client']!['visitorData'] =
+    if (clientContext['clientName'] == 'IOS') {
+      clientContext['visitorData'] =
           await _extractVisitorData(httpClient, client);
     }
+
+    final clientName = clientContext['clientName']?.toString();
+    final clientId = clientName == null
+        ? null
+        : _clientNameIds[clientName.trim().toUpperCase()];
 
     final content = await httpClient.postString(
       client.apiUrl,
       body: body,
       headers: {
         if (userAgent != null) 'User-Agent': userAgent,
-        'X-Youtube-Client-Name': payload['context']!['client']!['clientName'],
-        'X-Youtube-Client-Version':
-            payload['context']!['client']!['clientVersion'],
+        if (clientId != null) 'X-Youtube-Client-Name': clientId,
+        'X-Youtube-Client-Version': clientContext['clientVersion'],
         if (ytCfg != null)
           'X-Goog-Visitor-Id': ytCfg['INNERTUBE_CONTEXT']['client']
               ['visitorData'],

@@ -2654,6 +2654,18 @@ abstract class AppLocalizations {
   /// **'Load more'**
   String get commonLoadMore;
 
+  /// No description provided for @settingsAutoSaveSessionLogs.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-save session logs'**
+  String get settingsAutoSaveSessionLogs;
+
+  /// No description provided for @settingsAutoSaveSessionLogsSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Save redacted debug logs to Download/Orbitune after each session'**
+  String get settingsAutoSaveSessionLogsSubtitle;
+
   /// No description provided for @settingsExportDebugLogs.
   ///
   /// In en, this message translates to:

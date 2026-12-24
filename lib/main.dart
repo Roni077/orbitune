@@ -10,6 +10,8 @@ import 'package:orbitune/core/database/database_helper.dart';
 import 'package:orbitune/core/di/core_providers.dart';
 import 'package:orbitune/core/error/error_handler.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
+import 'package:orbitune/core/logging/debug_log_exporter.dart';
+import 'package:orbitune/core/logging/session_log_writer.dart';
 import 'package:orbitune/core/network/network_connectivity_service.dart';
 import 'package:orbitune/features/player/data/orbitune_audio_handler.dart';
 import 'package:orbitune/features/player/data/streaming_cache_manager.dart';
@@ -21,6 +23,7 @@ import 'package:orbitune/features/youtube_music/data/yt_session_bridge.dart';
 import 'package:orbitune/features/youtube_music/data/yt_stream_resolver.dart';
 import 'package:orbitune/features/youtube_music/data/ytm_client_adapter.dart';
 import 'package:orbitune/features/youtube_music/presentation/youtube_music_providers.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Bootstraps Orbitune inside [ErrorHandler.runGuarded] with bounded image
@@ -42,6 +45,21 @@ Future<void> main() async {
       preferences: preferences,
       logger: logger,
     ).load();
+    final debugLogExporter = DebugLogExporter();
+    final sessionLogWriter = SessionLogWriter(
+      logger: logger,
+      exporter: debugLogExporter,
+      enabled: initialSettings.autoSaveSessionLogs,
+    );
+    var appVersion = 'unknown';
+    try {
+      final info = await PackageInfo.fromPlatform();
+      appVersion = '${info.version}+${info.buildNumber}';
+    } catch (_) {
+      // Non-fatal fallback when platform package info is unavailable.
+    }
+    await sessionLogWriter.initialize(appVersion: appVersion);
+    errorHandler.onFatalError = sessionLogWriter.exportOnFatalError;
     final databaseHelper = DatabaseHelper(logger: logger);
     final connectivityService = NetworkConnectivityService();
     final streamingCacheManager = StreamingCacheManager(logger: logger);
@@ -114,8 +132,10 @@ Future<void> main() async {
       );
     }
 
-    // Defer non-critical cache pruning until after the first frame renders.
+    // Defer non-critical cache pruning and prior-session log recovery until
+    // after the first frame renders.
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(sessionLogWriter.exportPendingPreviousSessions());
       unawaited(metadataCache.pruneExpired());
       unawaited(
         streamingCacheManager.enforceLimit(initialSettings.maxCacheSizeMb),
@@ -126,6 +146,8 @@ Future<void> main() async {
       ProviderScope(
         overrides: [
           appLoggerProvider.overrideWithValue(logger),
+          debugLogExporterProvider.overrideWithValue(debugLogExporter),
+          sessionLogWriterProvider.overrideWithValue(sessionLogWriter),
           errorHandlerProvider.overrideWithValue(errorHandler),
           sharedPreferencesProvider.overrideWithValue(preferences),
           databaseHelperProvider.overrideWithValue(databaseHelper),

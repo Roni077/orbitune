@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
@@ -718,6 +722,7 @@ void main() {
 
         when(() => mockExplode.videos).thenReturn(mockVideos);
         when(() => mockVideos.streamsClient).thenReturn(mockStreams);
+        when(() => mockAudio.tag).thenReturn(251);
         when(() => mockAudio.bitrate).thenReturn(const Bitrate(128000));
         when(() => mockAudio.container).thenReturn(StreamContainer.webM);
         when(() => mockAudio.audioCodec).thenReturn('opus');
@@ -782,6 +787,402 @@ void main() {
         expect(fallback.single.durationMs, isNull);
       },
     );
+
+    test(
+      'tokenless clients skip visitorData lookup while non-tokenless try sw.js_data before WebView bridge',
+      () async {
+        var swCalls = 0;
+        final postedBodies = <Map<String, dynamic>>[];
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.url.path == '/sw.js_data') {
+            swCalls++;
+            final payload = <dynamic>[
+              <dynamic>[
+                null,
+                null,
+                <dynamic>[
+                  <dynamic>[
+                    <dynamic>[...List<dynamic>.filled(13, null), 'vis_from_sw'],
+                  ],
+                ],
+              ],
+            ];
+            return http.Response(
+              ")]}'\n${jsonEncode(payload)}",
+              200,
+              request: request,
+            );
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            postedBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 128000,
+                      'contentLength': '2048000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=140&clen=2048000&pot=secret_pot',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('not found', 404, request: request);
+        });
+
+        final bridge = _CountingSessionBridge(
+          null,
+          sessionContext: const YouTubeSessionContext(
+            visitorData: 'vis_from_webview',
+          ),
+        );
+        final client = YoutubeExplodeStreamClient(
+          httpClient: OrbituneYoutubeHttpClient(httpClient: mockHttp),
+          sessionBridge: bridge,
+          logger: logger,
+        );
+
+        // Tokenless clients (visionOs, android) must not trigger sw.js_data or WebView.
+        await client.fetchAudioStreams(
+          'dQw4w9WgXcQ',
+          client: YoutubeApiClient.visionOs,
+          requireWatchPage: false,
+        );
+        await client.fetchAudioStreams(
+          'dQw4w9WgXcQ',
+          client: YoutubeApiClient.android,
+          requireWatchPage: false,
+        );
+        expect(swCalls, 0);
+        expect(bridge.sessionContextCalls, 0);
+
+        // Non-tokenless client tries sw.js_data first and skips WebView on success.
+        await client.fetchAudioStreams(
+          'dQw4w9WgXcQ',
+          client: YoutubeApiClient.ios,
+          requireWatchPage: false,
+        );
+        expect(swCalls, 1);
+        expect(bridge.sessionContextCalls, 0);
+        expect(
+          postedBodies.last['context']?['client']?['visitorData'],
+          'vis_from_sw',
+        );
+      },
+    );
+
+    test(
+      'visitorData failure enters 2-minute cooldown, falls back to WebView, and deduplicates concurrent calls',
+      () async {
+        var now = DateTime.utc(2026, 12, 24, 11, 0, 0);
+        var swCalls = 0;
+        final swCompleter = Completer<http.Response>();
+        var useCompleter = true;
+
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.url.path == '/sw.js_data') {
+            swCalls++;
+            if (useCompleter) {
+              final raw = await swCompleter.future;
+              return http.Response(raw.body, raw.statusCode, request: request);
+            }
+            return http.Response('error', 500, request: request);
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 128000,
+                      'contentLength': '1024000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=140&clen=1024000',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('not found', 404, request: request);
+        });
+
+        final bridge = _CountingSessionBridge(null);
+        final client = YoutubeExplodeStreamClient(
+          httpClient: OrbituneYoutubeHttpClient(httpClient: mockHttp),
+          sessionBridge: bridge,
+          logger: logger,
+          clock: () => now,
+        );
+
+        // Two overlapping non-tokenless calls share a single sw.js_data + bridge lookup.
+        final f1 = client.fetchAudioStreams(
+          'dQw4w9WgXcQ',
+          client: YoutubeApiClient.ios,
+          requireWatchPage: false,
+        );
+        final f2 = client.fetchAudioStreams(
+          'dQw4w9WgXcQ',
+          client: YoutubeApiClient.mweb,
+          requireWatchPage: false,
+        );
+        swCompleter.complete(http.Response('bad json', 200));
+        await Future.wait(<Future<List<YtAudioCandidate>>>[f1, f2]);
+        expect(swCalls, 1);
+        expect(bridge.sessionContextCalls, 1);
+
+        // Subsequent non-tokenless calls within cooldown skip both lookups.
+        useCompleter = false;
+        now = now.add(const Duration(seconds: 90));
+        await client.fetchAudioStreams(
+          'dQw4w9WgXcQ',
+          client: YoutubeApiClient.tv,
+          requireWatchPage: false,
+        );
+        expect(swCalls, 1);
+        expect(bridge.sessionContextCalls, 1);
+
+        // After cooldown expires (> 2 min), lookups resume.
+        now = now.add(const Duration(seconds: 31));
+        await client.fetchAudioStreams(
+          'dQw4w9WgXcQ',
+          client: YoutubeApiClient.tv,
+          requireWatchPage: false,
+        );
+        expect(swCalls, 2);
+        expect(bridge.sessionContextCalls, 2);
+      },
+    );
+
+    test(
+      'direct InnerTube skips non-zero ump/sabr URLs and logs redacted diagnostics',
+      () async {
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 251,
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 160000,
+                      'contentLength': '3000000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=251&ump=1&pot=secret_ump&sig=sig_ump',
+                    },
+                    <String, dynamic>{
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 128000,
+                      'contentLength': '2000000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=140&ump=0&sabr=0&pot=secret_ok&sig=sig_ok',
+                    },
+                  ],
+                  'formats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 18,
+                      'mimeType': 'video/mp4',
+                      'bitrate': 96000,
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=18&sabr=1&pot=secret_sabr',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('not found', 404, request: request);
+        });
+
+        final client = YoutubeExplodeStreamClient(
+          httpClient: OrbituneYoutubeHttpClient(httpClient: mockHttp),
+          logger: logger,
+        );
+
+        final adaptive = await client.fetchAudioStreams(
+          'dQw4w9WgXcQ',
+          client: YoutubeApiClient.visionOs,
+          requireWatchPage: false,
+        );
+        expect(adaptive, hasLength(1));
+        expect(adaptive.single.itag, 140);
+        expect(adaptive.single.mimeType, 'audio/mp4');
+
+        final exported = logger.exportText();
+        expect(exported, contains('Skipping InnerTube adaptive URL'));
+        expect(exported, contains('hasUmp=true'));
+        expect(exported, contains('itag=251'));
+        expect(exported, contains('itag=140'));
+        expect(exported, contains('client=VISIONOS'));
+        expect(exported, contains('clientId=101'));
+        expect(exported, contains('hasPot=true'));
+        expect(exported, contains('elapsedMs='));
+        expect(exported, isNot(contains('secret_ump')));
+        expect(exported, isNot(contains('sig_ump')));
+        expect(exported, isNot(contains('secret_ok')));
+        expect(exported, isNot(contains('sig_ok')));
+
+        // Also confirm muxed formats filter sabr=1 cleanly.
+        final muxedMock = MockClient((http.Request request) async {
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'formats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 18,
+                      'mimeType': 'video/mp4',
+                      'bitrate': 96000,
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=18&sabr=1&pot=secret_sabr',
+                    },
+                    <String, dynamic>{
+                      'itag': 22,
+                      'mimeType': 'video/mp4',
+                      'bitrate': 128000,
+                      'contentLength': '5000000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=22&clen=5000000',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('not found', 404, request: request);
+        });
+        final muxedClient = YoutubeExplodeStreamClient(
+          httpClient: OrbituneYoutubeHttpClient(httpClient: muxedMock),
+          logger: logger,
+        );
+        final muxed = await muxedClient.fetchAudioStreams(
+          'dQw4w9WgXcQ',
+          client: YoutubeApiClient.android,
+          requireWatchPage: false,
+        );
+        expect(muxed, hasLength(1));
+        expect(muxed.single.itag, 22);
+        final muxedLog = logger.exportText();
+        expect(muxedLog, contains('Skipping InnerTube muxed URL'));
+        expect(muxedLog, contains('hasSabr=true'));
+        expect(muxedLog, isNot(contains('secret_sabr')));
+      },
+    );
+
+    test(
+      'vendored VideoController sends numeric X-Youtube-Client-Name and does not mutate static client maps',
+      () async {
+        final capturedClientNameHeaders = <String?>[];
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.url.path == '/sw.js_data') {
+            final payload = <dynamic>[
+              <dynamic>[
+                null,
+                null,
+                <dynamic>[
+                  <dynamic>[
+                    <dynamic>[...List<dynamic>.filled(13, null), 'vis_vc'],
+                  ],
+                ],
+              ],
+            ];
+            return http.Response(
+              ")]}'\n${jsonEncode(payload)}",
+              200,
+              request: request,
+            );
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            capturedClientNameHeaders.add(
+              request.headers['X-Youtube-Client-Name'],
+            );
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 128000,
+                      'averageBitrate': 128000,
+                      'contentLength': '1024000',
+                      'approxDurationMs': '60000',
+                      'lastModified': '1700000000000000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=140',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('', 200, request: request);
+        });
+
+        final hadVisitorDataBefore =
+            (YoutubeApiClient.ios.payload['context']?['client'] as Map)
+                .containsKey('visitorData');
+        final explode = YoutubeExplode(httpClient: YoutubeHttpClient(mockHttp));
+        addTearDown(explode.close);
+
+        await explode.videos.streamsClient.getManifest(
+          'dQw4w9WgXcQ',
+          ytClients: <YoutubeApiClient>[
+            YoutubeApiClient.ios,
+            YoutubeApiClient.visionOs,
+            YoutubeApiClient.android,
+          ],
+          requireWatchPage: false,
+        );
+
+        expect(capturedClientNameHeaders, equals(<String?>['5', '101', '3']));
+        expect(
+          (YoutubeApiClient.ios.payload['context']?['client'] as Map)
+              .containsKey('visitorData'),
+          hadVisitorDataBefore,
+        );
+
+        // Unknown client name omits X-Youtube-Client-Name header.
+        const unknownClient = YoutubeApiClient(<String, dynamic>{
+          'context': <String, dynamic>{
+            'client': <String, dynamic>{
+              'clientName': 'CUSTOM_UNKNOWN',
+              'clientVersion': '1.0',
+            },
+          },
+        }, 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false');
+        await explode.videos.streamsClient.getManifest(
+          'dQw4w9WgXcQ',
+          ytClients: const <YoutubeApiClient>[unknownClient],
+          requireWatchPage: false,
+        );
+        expect(capturedClientNameHeaders.last, isNull);
+      },
+    );
   });
 }
 
@@ -799,13 +1200,18 @@ final class _FakeSessionBridge implements YouTubeSessionBridge {
 }
 
 final class _CountingSessionBridge implements YouTubeSessionBridge {
-  _CountingSessionBridge(this._stream);
+  _CountingSessionBridge(this._stream, {this.sessionContext});
 
   final YouTubeWebViewStream? _stream;
+  final YouTubeSessionContext? sessionContext;
   int resolveCalls = 0;
+  int sessionContextCalls = 0;
 
   @override
-  Future<YouTubeSessionContext?> getSessionContext() async => null;
+  Future<YouTubeSessionContext?> getSessionContext() async {
+    sessionContextCalls++;
+    return sessionContext;
+  }
 
   @override
   Future<YouTubeWebViewStream?> resolveEmbedStream(String videoId) async {

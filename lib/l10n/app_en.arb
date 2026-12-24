@@ -635,6 +635,8 @@
   "settingsAutoplay": "Autoplay similar songs",
   "settingsAutoplaySubtitle": "Automatically add related tracks when the queue is about to end",
   "commonLoadMore": "Load more",
+  "settingsAutoSaveSessionLogs": "Auto-save session logs",
+  "settingsAutoSaveSessionLogsSubtitle": "Save redacted debug logs to Download/Orbitune after each session",
   "settingsExportDebugLogs": "Save debug logs to Downloads",
   "settingsExportDebugLogsSubtitle": "Export redacted playback and streaming diagnostics",
   "settingsShareDebugLogsAction": "Share",

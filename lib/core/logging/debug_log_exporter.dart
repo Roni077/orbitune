@@ -86,17 +86,49 @@ final class DebugLogExporter {
     AppLogger logger, {
     String? fileName,
     String? header,
-  }) async {
+    String? existingUri,
+    List<String> nativeLogs = const <String>[],
+  }) {
     final effectiveName = (fileName != null && fileName.trim().isNotEmpty)
         ? fileName.trim()
         : buildTimestampedFileName(_clock());
-    final text = logger.exportText(header: header);
-    final bytes = Uint8List.fromList(utf8.encode(text));
+    final text = logger.exportText(header: header, nativeLogs: nativeLogs);
+    return exportContentToDownloads(
+      content: text,
+      fileName: effectiveName,
+      existingUri: existingUri,
+      logger: logger,
+    );
+  }
+
+  /// Exports pre-formatted [content] into `Download/Orbitune/` as [fileName].
+  ///
+  /// When [existingUri] is provided on Android, the native channel updates that
+  /// existing file in place instead of creating a duplicate entry. Set
+  /// [allowFilePickerFallback] to `false` for background/automatic exports so
+  /// missing native channels never open a modal save dialog.
+  Future<Result<DebugLogExportResult>> exportContentToDownloads({
+    required String content,
+    required String fileName,
+    String? existingUri,
+    bool allowFilePickerFallback = true,
+    AppLogger? logger,
+  }) async {
+    final effectiveName = fileName.trim().isNotEmpty
+        ? fileName.trim()
+        : buildTimestampedFileName(_clock());
+    final bytes = Uint8List.fromList(utf8.encode(content));
+    final trimmedUri = existingUri?.trim();
 
     try {
       final raw = await _channel.invokeMapMethod<String, Object?>(
         'saveToDownloads',
-        <String, Object?>{'fileName': effectiveName, 'content': text},
+        <String, Object?>{
+          'fileName': effectiveName,
+          'content': content,
+          if (trimmedUri != null && trimmedUri.isNotEmpty)
+            'existingUri': trimmedUri,
+        },
       );
       if (raw == null) {
         return const Result<DebugLogExportResult>.failure(
@@ -120,14 +152,19 @@ final class DebugLogExporter {
         ),
       );
     } on MissingPluginException {
+      if (!allowFilePickerFallback) {
+        return const Result<DebugLogExportResult>.failure(
+          UnexpectedFailure('Native Downloads export channel unavailable.'),
+        );
+      }
       return _exportViaFallback(
-        logger,
+        logger: logger,
         fileName: effectiveName,
+        content: content,
         bytes: bytes,
-        header: header,
       );
     } on PlatformException catch (error, stackTrace) {
-      logger.warning(
+      logger?.warning(
         'DebugLogExporter',
         'Native Downloads export failed: ${error.code} ${error.message}',
         error: error,
@@ -140,7 +177,7 @@ final class DebugLogExporter {
         ),
       );
     } catch (error, stackTrace) {
-      logger.warning(
+      logger?.warning(
         'DebugLogExporter',
         'Unexpected Downloads export failure: $error',
         error: error,
@@ -152,6 +189,47 @@ final class DebugLogExporter {
           cause: error,
         ),
       );
+    }
+  }
+
+  /// Drains buffered native Kotlin diagnostic lines, returning an empty list
+  /// when the native channel is unavailable on desktop or test hosts.
+  Future<List<String>> drainNativeLogs() async {
+    try {
+      final raw = await _channel.invokeListMethod<String>('drainNativeLogs');
+      if (raw == null || raw.isEmpty) {
+        return const <String>[];
+      }
+      return List<String>.unmodifiable(raw);
+    } on MissingPluginException {
+      return const <String>[];
+    } on PlatformException {
+      return const <String>[];
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
+  /// Best-effort deletion of a previously exported Downloads log by [uri].
+  ///
+  /// Returns `false` safely if the channel is unavailable or deletion fails.
+  Future<bool> deleteExportedLog(String uri) async {
+    final trimmed = uri.trim();
+    if (trimmed.isEmpty) {
+      return false;
+    }
+    try {
+      final deleted = await _channel.invokeMethod<bool>(
+        'deleteExportedLog',
+        <String, Object?>{'uri': trimmed},
+      );
+      return deleted ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -185,11 +263,11 @@ final class DebugLogExporter {
     }
   }
 
-  Future<Result<DebugLogExportResult>> _exportViaFallback(
-    AppLogger logger, {
+  Future<Result<DebugLogExportResult>> _exportViaFallback({
     required String fileName,
+    required String content,
     required Uint8List bytes,
-    String? header,
+    AppLogger? logger,
   }) async {
     try {
       final savedUri = await _filePickerSaver(
@@ -211,7 +289,7 @@ final class DebugLogExporter {
       );
     } on MissingPluginException {
       // Headless or unsupported host: fall back to rolling local snapshot.
-      final snap = await writeLatestSnapshot(logger, header: header);
+      final snap = await _writeRawSnapshot(content, logger: logger);
       return snap.fold(
         onSuccess: (String path) => Result<DebugLogExportResult>.success(
           DebugLogExportResult(
@@ -223,7 +301,7 @@ final class DebugLogExporter {
         onFailure: Result<DebugLogExportResult>.failure,
       );
     } on UnsupportedError {
-      final snap = await writeLatestSnapshot(logger, header: header);
+      final snap = await _writeRawSnapshot(content, logger: logger);
       return snap.fold(
         onSuccess: (String path) => Result<DebugLogExportResult>.success(
           DebugLogExportResult(
@@ -235,7 +313,7 @@ final class DebugLogExporter {
         onFailure: Result<DebugLogExportResult>.failure,
       );
     } catch (error, stackTrace) {
-      logger.warning(
+      logger?.warning(
         'DebugLogExporter',
         'Fallback log export failed: $error',
         error: error,
@@ -243,6 +321,32 @@ final class DebugLogExporter {
       );
       return Result<DebugLogExportResult>.failure(
         UnexpectedFailure('Failed to export debug logs.', cause: error),
+      );
+    }
+  }
+
+  Future<Result<String>> _writeRawSnapshot(
+    String content, {
+    AppLogger? logger,
+  }) async {
+    try {
+      final dir = await _snapshotDirectoryProvider();
+      await dir.create(recursive: true);
+      final targetPath = PathUtils.join(
+        dir.path,
+        AppConstants.debugLogLatestFileName,
+      );
+      await File(targetPath).writeAsString(content, flush: true);
+      return Result<String>.success(targetPath);
+    } catch (error, stackTrace) {
+      logger?.warning(
+        'DebugLogExporter',
+        'Failed to write latest debug log snapshot: $error',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      return Result<String>.failure(
+        UnexpectedFailure('Failed to write debug log snapshot.', cause: error),
       );
     }
   }

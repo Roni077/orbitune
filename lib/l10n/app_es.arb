@@ -426,6 +426,8 @@
   "settingsAutoplay": "Reproducir similares automáticamente",
   "settingsAutoplaySubtitle": "Añade pistas relacionadas cuando la cola esté por terminar",
   "commonLoadMore": "Cargar más",
+  "settingsAutoSaveSessionLogs": "Guardar registros de sesión automáticamente",
+  "settingsAutoSaveSessionLogsSubtitle": "Guarda registros redactados en Download/Orbitune tras cada sesión",
   "settingsExportDebugLogs": "Guardar registros en Descargas",
   "settingsExportDebugLogsSubtitle": "Exportar diagnósticos redactados de reproducción y streaming",
   "settingsShareDebugLogsAction": "Compartir",

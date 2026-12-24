@@ -4,6 +4,7 @@ import 'package:orbitune/core/database/database_helper.dart';
 import 'package:orbitune/core/error/error_handler.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
 import 'package:orbitune/core/logging/debug_log_exporter.dart';
+import 'package:orbitune/core/logging/session_log_writer.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -14,6 +15,16 @@ final appLoggerProvider = Provider<AppLogger>((ref) => AppLogger());
 final debugLogExporterProvider = Provider<DebugLogExporter>(
   (ref) => DebugLogExporter(),
 );
+
+/// Persistent per-session diagnostic log writer.
+final sessionLogWriterProvider = Provider<SessionLogWriter>((ref) {
+  final writer = SessionLogWriter(
+    logger: ref.watch(appLoggerProvider),
+    exporter: ref.watch(debugLogExporterProvider),
+  );
+  ref.onDispose(writer.dispose);
+  return writer;
+});
 
 /// Singleton centralized error handler provider.
 final errorHandlerProvider = Provider<ErrorHandler>(

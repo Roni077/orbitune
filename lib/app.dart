@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:orbitune/core/di/core_providers.dart';
 import 'package:orbitune/core/routing/app_router.dart';
 import 'package:orbitune/core/routing/app_routes.dart';
 import 'package:orbitune/core/theme/app_theme.dart';
@@ -25,15 +28,29 @@ class OrbituneApp extends ConsumerStatefulWidget {
 
 class _OrbituneAppState extends ConsumerState<OrbituneApp> {
   late final GoRouter _router;
+  AppLifecycleListener? _lifecycleListener;
 
   @override
   void initState() {
     super.initState();
     _router = createAppRouter(ref, initialLocation: widget.initialLocation);
+    _lifecycleListener = AppLifecycleListener(
+      onPause: () =>
+          unawaited(ref.read(sessionLogWriterProvider).exportCurrentSession()),
+      onHide: () =>
+          unawaited(ref.read(sessionLogWriterProvider).exportCurrentSession()),
+      onDetach: () => unawaited(
+        ref
+            .read(sessionLogWriterProvider)
+            .exportCurrentSession(markFinalized: true),
+      ),
+    );
   }
 
   @override
   void dispose() {
+    _lifecycleListener?.dispose();
+    _lifecycleListener = null;
     _router.dispose();
     super.dispose();
   }

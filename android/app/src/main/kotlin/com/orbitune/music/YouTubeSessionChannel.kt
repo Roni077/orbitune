@@ -26,10 +26,21 @@ class YouTubeSessionChannel(
     private val context: Context,
 ) : MethodChannel.MethodCallHandler {
 
+    private enum class WebViewPurpose {
+        RESOLVE_EMBED,
+        SESSION_CONTEXT,
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var activeWebView: WebView? = null
+
+    @Volatile
+    private var activeWebViewPurpose: WebViewPurpose? = null
+
+    @Volatile
+    private var activeCancel: (() -> Unit)? = null
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
@@ -49,11 +60,36 @@ class YouTubeSessionChannel(
     }
 
     fun dispose() {
-        mainHandler.post { destroyActiveWebView() }
+        mainHandler.post {
+            val cancel = activeCancel
+            activeCancel = null
+            cancel?.invoke()
+            destroyActiveWebView()
+        }
     }
 
-    private fun destroyActiveWebView() {
-        activeWebView?.let { webView ->
+    private fun logDebug(message: String) {
+        val safeMessage = NativeLogBuffer.sanitizeMessageUrls(message)
+        Log.d(TAG, safeMessage)
+        NativeLogBuffer.record(LOG_BUFFER_TAG, "DEBUG", safeMessage)
+    }
+
+    private fun logWarn(message: String, error: Throwable? = null) {
+        val safeMessage = NativeLogBuffer.sanitizeMessageUrls(message)
+        if (error != null) {
+            Log.w(TAG, safeMessage, error)
+        } else {
+            Log.w(TAG, safeMessage)
+        }
+        NativeLogBuffer.record(LOG_BUFFER_TAG, "WARNING", safeMessage)
+    }
+
+    private fun destroyActiveWebView(expected: WebView? = null) {
+        val current = activeWebView
+        if (expected != null && current !== expected) {
+            return
+        }
+        current?.let { webView ->
             runCatching {
                 webView.stopLoading()
                 webView.loadUrl("about:blank")
@@ -62,6 +98,8 @@ class YouTubeSessionChannel(
             }
         }
         activeWebView = null
+        activeWebViewPurpose = null
+        activeCancel = null
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -69,18 +107,23 @@ class YouTubeSessionChannel(
         videoId: String,
         result: MethodChannel.Result,
     ) {
+        val previousCancel = activeCancel
+        activeCancel = null
+        previousCancel?.invoke()
         destroyActiveWebView()
+
         val completed = AtomicBoolean(false)
-        Log.d(TAG, "resolveEmbedStream start videoId=$videoId")
+        logDebug("resolveEmbedStream start videoId=$videoId")
 
         val webView = try {
             WebView(context.applicationContext)
         } catch (error: Throwable) {
-            Log.w(TAG, "resolveEmbedStream WebView unavailable for $videoId: ${error.message}", error)
+            logWarn("resolveEmbedStream WebView unavailable for $videoId: ${error.message}", error)
             result.error("WEBVIEW_UNAVAILABLE", error.message, null)
             return
         }
         activeWebView = webView
+        activeWebViewPurpose = WebViewPurpose.RESOLVE_EMBED
 
         val settings: WebSettings = webView.settings
         settings.javaScriptEnabled = true
@@ -91,10 +134,13 @@ class YouTubeSessionChannel(
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         val defaultUa = settings.userAgentString
 
+        val timeoutRunnableRef = AtomicReference<Runnable?>(null)
+
         fun finishSuccess(payload: Map<String, Any?>) {
             if (!completed.compareAndSet(false, true)) return
             mainHandler.post {
-                destroyActiveWebView()
+                timeoutRunnableRef.get()?.let { mainHandler.removeCallbacks(it) }
+                destroyActiveWebView(expected = webView)
                 result.success(payload)
             }
         }
@@ -102,7 +148,16 @@ class YouTubeSessionChannel(
         fun finishNull() {
             if (!completed.compareAndSet(false, true)) return
             mainHandler.post {
-                destroyActiveWebView()
+                timeoutRunnableRef.get()?.let { mainHandler.removeCallbacks(it) }
+                destroyActiveWebView(expected = webView)
+                result.success(null)
+            }
+        }
+
+        activeCancel = {
+            if (completed.compareAndSet(false, true)) {
+                timeoutRunnableRef.get()?.let { mainHandler.removeCallbacks(it) }
+                logDebug("resolveEmbedStream cancelled for videoId=$videoId (superseded or disposed)")
                 result.success(null)
             }
         }
@@ -111,13 +166,13 @@ class YouTubeSessionChannel(
         val capturedUserAgent = AtomicReference(defaultUa)
 
         val timeoutRunnable = Runnable {
-            Log.w(
-                TAG,
+            logWarn(
                 "resolveEmbedStream timed out after 12000ms for videoId=$videoId " +
                     "(hasPot=${!capturedPoToken.get().isNullOrBlank()})",
             )
             finishNull()
         }
+        timeoutRunnableRef.set(timeoutRunnable)
         mainHandler.postDelayed(timeoutRunnable, 12_000L)
 
         webView.webViewClient = object : WebViewClient() {
@@ -145,16 +200,14 @@ class YouTubeSessionChannel(
                     val sabrParam = uri.getQueryParameter("sabr")
                     val hasSabr = sabrParam != null && sabrParam != "0"
                     val clen = uri.getQueryParameter("clen")?.toLongOrNull()
-                    Log.d(
-                        TAG,
+                    logDebug(
                         "Intercepted videoplayback videoId=$videoId mime=$mime " +
                             "hasPot=${pot != null} hasUmp=$hasUmp sabr=$hasSabr " +
                             "clen=${clen ?: -1} url=${sanitizeUrlForLog(uri)}",
                     )
 
                     if (!mime.startsWith("audio/")) {
-                        Log.d(
-                            TAG,
+                        logDebug(
                             "Skipping intercepted videoplayback videoId=$videoId: " +
                                 "non-audio mime=${mime.ifEmpty { "<missing>" }}",
                         )
@@ -162,8 +215,7 @@ class YouTubeSessionChannel(
                     }
 
                     if (hasUmp || hasSabr) {
-                        Log.w(
-                            TAG,
+                        logWarn(
                             "Skipping intercepted videoplayback videoId=$videoId: " +
                                 "hasUmp=$hasUmp hasSabr=$hasSabr mime=$mime clen=${clen ?: -1}",
                         )
@@ -174,8 +226,7 @@ class YouTubeSessionChannel(
                     val cleanUri = stripRangeParam(uri)
                     val poToken = capturedPoToken.get()
                     val userAgent = capturedUserAgent.get()
-                    Log.d(
-                        TAG,
+                    logDebug(
                         "Matched audio URL videoId=$videoId mime=$mime " +
                             "hasPot=${!poToken.isNullOrBlank()} " +
                             "clen=${clen ?: -1} url=${sanitizeUrlForLog(cleanUri)}",
@@ -230,18 +281,29 @@ class YouTubeSessionChannel(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun fetchSessionContext(result: MethodChannel.Result) {
+        if (activeWebView != null && activeWebViewPurpose == WebViewPurpose.RESOLVE_EMBED) {
+            logWarn("getSessionContext skipped: resolveEmbedStream is in flight.")
+            result.success(null)
+            return
+        }
+
+        val previousCancel = activeCancel
+        activeCancel = null
+        previousCancel?.invoke()
         destroyActiveWebView()
+
         val completed = AtomicBoolean(false)
-        Log.d(TAG, "getSessionContext start")
+        logDebug("getSessionContext start")
 
         val webView = try {
             WebView(context.applicationContext)
         } catch (error: Throwable) {
-            Log.w(TAG, "getSessionContext WebView unavailable: ${error.message}", error)
+            logWarn("getSessionContext WebView unavailable: ${error.message}", error)
             result.error("WEBVIEW_UNAVAILABLE", error.message, null)
             return
         }
         activeWebView = webView
+        activeWebViewPurpose = WebViewPurpose.SESSION_CONTEXT
 
         val settings: WebSettings = webView.settings
         settings.javaScriptEnabled = true
@@ -250,13 +312,24 @@ class YouTubeSessionChannel(
         settings.blockNetworkImage = true
         val ua = settings.userAgentString
 
+        val timeoutRunnableRef = AtomicReference<Runnable?>(null)
+
+        activeCancel = {
+            if (completed.compareAndSet(false, true)) {
+                timeoutRunnableRef.get()?.let { mainHandler.removeCallbacks(it) }
+                logDebug("getSessionContext cancelled (superseded or disposed)")
+                result.success(null)
+            }
+        }
+
         val timeoutRunnable = Runnable {
             if (completed.compareAndSet(false, true)) {
-                Log.w(TAG, "getSessionContext timed out after 8000ms (uaLen=${ua.length})")
-                destroyActiveWebView()
+                logWarn("getSessionContext timed out after 8000ms (uaLen=${ua.length})")
+                destroyActiveWebView(expected = webView)
                 result.success(mapOf("userAgent" to ua))
             }
         }
+        timeoutRunnableRef.set(timeoutRunnable)
         mainHandler.postDelayed(timeoutRunnable, 8_000L)
 
         webView.webViewClient = object : WebViewClient() {
@@ -271,11 +344,10 @@ class YouTubeSessionChannel(
                         val cleaned = raw?.trim()?.trim('"')?.takeIf {
                             it.isNotEmpty() && it != "null"
                         }
-                        Log.d(
-                            TAG,
+                        logDebug(
                             "getSessionContext completed hasVisitorData=${cleaned != null} uaLen=${ua.length}",
                         )
-                        destroyActiveWebView()
+                        destroyActiveWebView(expected = webView)
                         result.success(
                             mapOf(
                                 "visitorData" to cleaned,
@@ -324,6 +396,7 @@ class YouTubeSessionChannel(
 
     companion object {
         private const val TAG = "Orbitune.YtSession"
+        private const val LOG_BUFFER_TAG = "YtSession"
         private val REDACTED_QUERY_KEYS = setOf(
             "sig",
             "signature",

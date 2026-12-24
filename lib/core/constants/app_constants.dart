@@ -49,6 +49,21 @@ abstract final class AppConstants {
   /// Filename for the rolling local snapshot of recent debug logs.
   static const String debugLogLatestFileName = 'orbitune_debug_latest.log';
 
+  /// Subdirectory under app support storing per-session rolling debug logs.
+  static const String sessionLogsSubdir = 'session_logs';
+
+  /// Maximum number of session log files retained locally and in Downloads.
+  static const int maxRetainedSessionLogs = 10;
+
+  /// Maximum size in bytes for a single persisted session log file (2 MB).
+  static const int maxSessionLogFileBytes = 2 * 1024 * 1024;
+
+  /// Debounce interval before flushing buffered session log entries to disk.
+  static const Duration sessionLogFlushInterval = Duration(seconds: 2);
+
+  /// Default value for automatic per-session debug log export.
+  static const bool autoSaveSessionLogsDefault = true;
+
   /// Default crossfade duration in seconds (`0` enables gapless mode).
   static const int defaultCrossfadeSeconds = 0;
 

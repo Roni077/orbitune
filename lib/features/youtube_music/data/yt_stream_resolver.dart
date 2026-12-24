@@ -21,13 +21,15 @@ final class OrbituneYoutubeHttpClient extends YoutubeHttpClient {
   OrbituneYoutubeHttpClient({
     Duration connectTimeout = const Duration(seconds: 6),
     this.requestTimeout = AppConstants.streamRequestTimeout,
+    http.Client? httpClient,
   }) : super(
-         IOClient(
-           HttpClient()
-             ..connectionTimeout = connectTimeout
-             ..idleTimeout = const Duration(seconds: 15)
-             ..autoUncompress = true,
-         ),
+         httpClient ??
+             IOClient(
+               HttpClient()
+                 ..connectionTimeout = connectTimeout
+                 ..idleTimeout = const Duration(seconds: 15)
+                 ..autoUncompress = true,
+             ),
        );
 
   /// Maximum duration allowed per HTTP request.
@@ -52,6 +54,7 @@ final class YtAudioCandidate {
     this.headers,
     this.contentLength,
     this.mimeType,
+    this.itag,
     this.artist,
     this.durationMs,
   });
@@ -76,6 +79,9 @@ final class YtAudioCandidate {
 
   /// Upstream MIME type (e.g., `audio/mp4`, `audio/webm`), when known.
   final String? mimeType;
+
+  /// Optional InnerTube format `itag`, when known.
+  final int? itag;
 
   /// Optional author/artist label from InnerTube `videoDetails`.
   final String? artist;
@@ -113,7 +119,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     this.verifyReachability = false,
     this._logger,
     this._videoMetadataFetcher,
-  }) {
+    DateTime Function()? clock,
+    this.visitorDataCooldown = const Duration(minutes: 2),
+  }) : _clock = clock ?? DateTime.now {
     final resolvedHttpClient =
         httpClient ?? (explode == null ? OrbituneYoutubeHttpClient() : null);
     _directHttpClient = resolvedHttpClient;
@@ -126,7 +134,17 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
   final AppLogger? _logger;
   final Future<({String? artist, int? durationMs})> Function(String videoId)?
   _videoMetadataFetcher;
+  final DateTime Function() _clock;
+
+  /// Negative-cache window applied when `visitorData` lookup fails across
+  /// both `sw.js_data` and the WebView session bridge.
+  final Duration visitorDataCooldown;
+
   static const int _maxVideoMetadataCacheEntries = 200;
+  static const Set<String> _tokenlessClientNames = <String>{
+    'VISIONOS',
+    'ANDROID',
+  };
   final Map<String, ({String? artist, int? durationMs})> _videoMetadataCache =
       <String, ({String? artist, int? durationMs})>{};
 
@@ -137,6 +155,8 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
   /// `BoundedRangeAudioSource` handles any HTTP `403`/`410` transparently.
   final bool verifyReachability;
   String? _cachedVisitorData;
+  DateTime? _visitorDataCooldownUntil;
+  Future<String?>? _inFlightVisitorData;
 
   @override
   Future<List<YtAudioCandidate>> fetchAudioStreams(
@@ -294,6 +314,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
           headers: clientHeaders,
           contentLength: totalBytes > 0 ? totalBytes : null,
           mimeType: _mimeTypeForCodec(codec, info.container.name),
+          itag: info.tag,
           artist: artist,
           durationMs: durationMs,
         ),
@@ -310,6 +331,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
             bitrateKbps: bitrateKbps,
             isHls: true,
             headers: clientHeaders,
+            itag: hls.tag,
             artist: artist,
             durationMs: durationMs,
           ),
@@ -335,6 +357,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
             headers: clientHeaders,
             contentLength: totalBytes > 0 ? totalBytes : null,
             mimeType: _mimeTypeForCodec(codec, muxed.container.name),
+            itag: muxed.tag,
             artist: artist,
             durationMs: durationMs,
           ),
@@ -345,6 +368,27 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     return candidates;
   }
 
+  static bool _hasNonZeroParam(Uri uri, String key) {
+    final value = uri.queryParameters[key]?.trim();
+    return value != null && value.isNotEmpty && value != '0';
+  }
+
+  static bool _isTokenlessClient(String? clientName) {
+    if (clientName == null) return false;
+    return _tokenlessClientNames.contains(clientName.trim().toUpperCase());
+  }
+
+  static String? _extractClientName(YoutubeApiClient client) {
+    final ctx = client.payload['context'];
+    if (ctx is Map) {
+      final innerClient = ctx['client'];
+      if (innerClient is Map) {
+        return innerClient['clientName']?.toString();
+      }
+    }
+    return null;
+  }
+
   Future<String?> _ensureVisitorData(
     OrbituneYoutubeHttpClient httpClient,
   ) async {
@@ -353,20 +397,36 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       return _cachedVisitorData;
     }
 
-    final bridge = _sessionBridge;
-    if (bridge != null) {
-      final session = await bridge.getSessionContext();
-      final fromBridge = session?.visitorData?.trim();
-      if (fromBridge != null && fromBridge.isNotEmpty) {
-        _cachedVisitorData = fromBridge;
-        _logger?.debug(
-          'YtStreamResolver',
-          'visitorData acquired from WebView bridge (len=${fromBridge.length}).',
-        );
-        return fromBridge;
-      }
+    final cooldownUntil = _visitorDataCooldownUntil;
+    if (cooldownUntil != null && _clock().isBefore(cooldownUntil)) {
+      _logger?.debug(
+        'YtStreamResolver',
+        'visitorData lookup skipped (cooldown until '
+            '${cooldownUntil.toUtc().toIso8601String()}).',
+      );
+      return null;
     }
 
+    final existing = _inFlightVisitorData;
+    if (existing != null) {
+      return existing;
+    }
+
+    final future = _fetchVisitorData(httpClient);
+    _inFlightVisitorData = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightVisitorData, future)) {
+        _inFlightVisitorData = null;
+      }
+    }
+  }
+
+  Future<String?> _fetchVisitorData(
+    OrbituneYoutubeHttpClient httpClient,
+  ) async {
+    // 1. Prefer lightweight sw.js_data over spinning up a headless WebView.
     try {
       var raw = await httpClient
           .getString(
@@ -386,6 +446,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         final value = decoded[0]?[2]?[0]?[0]?[13]?.toString().trim();
         if (value != null && value.isNotEmpty) {
           _cachedVisitorData = value;
+          _visitorDataCooldownUntil = null;
           _logger?.debug(
             'YtStreamResolver',
             'visitorData acquired from sw.js_data (len=${value.length}).',
@@ -405,12 +466,36 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         stackTrace: stack,
       );
     }
+
+    // 2. Fall back lazily to Android WebView session context.
+    final bridge = _sessionBridge;
+    if (bridge != null) {
+      final session = await bridge.getSessionContext();
+      final fromBridge = session?.visitorData?.trim();
+      if (fromBridge != null && fromBridge.isNotEmpty) {
+        _cachedVisitorData = fromBridge;
+        _visitorDataCooldownUntil = null;
+        _logger?.debug(
+          'YtStreamResolver',
+          'visitorData acquired from WebView bridge (len=${fromBridge.length}).',
+        );
+        return fromBridge;
+      }
+    }
+
+    final until = _clock().add(visitorDataCooldown);
+    _visitorDataCooldownUntil = until;
+    _logger?.warning(
+      'YtStreamResolver',
+      'visitorData unavailable; entering negative cache cooldown for '
+          '${visitorDataCooldown.inSeconds}s.',
+    );
     return null;
   }
 
   /// Direct InnerTube `/player` extraction parsing un-ciphered audio streams
-  /// and verifying playability via bounded `Range: bytes=0-1023` probes
-  /// (avoiding `HEAD`, which `googlevideo.com` rejects with HTTP `403`).
+  /// (filtering non-zero `ump`/`sabr` payloads) and optionally verifying
+  /// playability via bounded `Range: bytes=0-1023` probes.
   Future<List<YtAudioCandidate>> _fetchDirectInnerTubeStreams(
     String videoId, {
     required YoutubeApiClient client,
@@ -421,8 +506,14 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       return const <YtAudioCandidate>[];
     }
 
+    final stopwatch = Stopwatch()..start();
+    final baseClientName = _extractClientName(client);
+    final baseClientId = YtStreamResolver.innerTubeClientIdFor(baseClientName);
     try {
-      final visitorData = await _ensureVisitorData(httpClient);
+      final tokenless = _isTokenlessClient(baseClientName);
+      final visitorData = tokenless
+          ? _cachedVisitorData
+          : await _ensureVisitorData(httpClient);
       final unrestricted = YtStreamResolver.unrestrictedClient(
         client,
         visitorData: visitorData,
@@ -432,7 +523,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         'videoId': videoId,
       };
       final ctx = unrestricted.payload['context'];
-      String? clientName;
+      String? clientName = baseClientName;
       String? clientVersion;
       if (ctx is Map) {
         final innerClient = ctx['client'];
@@ -452,7 +543,8 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         'YtStreamResolver',
         'Direct InnerTube POST videoId=$videoId client=$clientName '
             'clientId=${clientId ?? "<omitted>"} '
-            'version=$clientVersion hasVisitorData=${visitorData != null && visitorData.isNotEmpty}',
+            'version=$clientVersion tokenless=$tokenless '
+            'hasVisitorData=${visitorData != null && visitorData.isNotEmpty}',
       );
 
       final responseText = await httpClient
@@ -463,7 +555,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       if (decoded is! Map) {
         _logger?.warning(
           'YtStreamResolver',
-          'Direct InnerTube returned non-Map JSON for $videoId ($clientName).',
+          'Direct InnerTube returned non-Map JSON for $videoId '
+              'client=$clientName clientId=${clientId ?? "<omitted>"} '
+              'elapsedMs=${stopwatch.elapsedMilliseconds}.',
         );
         return const <YtAudioCandidate>[];
       }
@@ -475,13 +569,17 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         if (status != 'OK') {
           _logger?.warning(
             'YtStreamResolver',
-            'InnerTube playabilityStatus=$status for $videoId ($clientName) '
+            'InnerTube playabilityStatus=$status for $videoId '
+                'client=$clientName clientId=${clientId ?? "<omitted>"} '
+                'elapsedMs=${stopwatch.elapsedMilliseconds} '
                 'reason=${reason ?? "<none>"}',
           );
         } else {
           _logger?.debug(
             'YtStreamResolver',
-            'InnerTube playabilityStatus=OK for $videoId ($clientName).',
+            'InnerTube playabilityStatus=OK for $videoId '
+                'client=$clientName clientId=${clientId ?? "<omitted>"} '
+                'elapsedMs=${stopwatch.elapsedMilliseconds}.',
           );
         }
       }
@@ -505,7 +603,8 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       }
       _logger?.debug(
         'YtStreamResolver',
-        'InnerTube videoDetails for $videoId ($clientName): '
+        'InnerTube videoDetails for $videoId client=$clientName '
+            'clientId=${clientId ?? "<omitted>"} '
             'hasAuthor=${videoArtist != null} '
             'author="${videoArtist ?? ""}" '
             'durationMs=${videoDurationMs ?? 0}',
@@ -515,7 +614,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       if (streamingData is! Map) {
         _logger?.warning(
           'YtStreamResolver',
-          'Direct InnerTube missing streamingData for $videoId ($clientName).',
+          'Direct InnerTube missing streamingData for $videoId '
+              'client=$clientName clientId=${clientId ?? "<omitted>"} '
+              'elapsedMs=${stopwatch.elapsedMilliseconds}.',
         );
         return const <YtAudioCandidate>[];
       }
@@ -534,14 +635,41 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
               !StreamingFormatDetector.isSupportedRemoteScheme(uri.scheme)) {
             continue;
           }
-          final bitrateBps = (item['bitrate'] as num?)?.toInt() ?? 128000;
+          final itag =
+              (item['itag'] as num?)?.toInt() ??
+              int.tryParse(uri.queryParameters['itag'] ?? '');
           final contentLength =
               int.tryParse(item['contentLength']?.toString() ?? '') ??
               int.tryParse(uri.queryParameters['clen'] ?? '');
           final cleanMime = mimeType.split(';').first.trim().toLowerCase();
+          final hasPot = _hasNonZeroParam(uri, 'pot');
+          final hasUmp = _hasNonZeroParam(uri, 'ump');
+          final hasSabr = _hasNonZeroParam(uri, 'sabr');
+          if (hasUmp || hasSabr) {
+            _logger?.warning(
+              'YtStreamResolver',
+              'Skipping InnerTube adaptive URL for $videoId '
+                  'client=$clientName clientId=${clientId ?? "<omitted>"} '
+                  'itag=${itag ?? -1} mime=$cleanMime '
+                  'clen=${contentLength ?? -1} hasPot=$hasPot '
+                  'hasUmp=$hasUmp hasSabr=$hasSabr '
+                  'elapsedMs=${stopwatch.elapsedMilliseconds} '
+                  'url=${AppLogger.sanitizeUrlForLog(uri)}',
+            );
+            continue;
+          }
+          final bitrateBps = (item['bitrate'] as num?)?.toInt() ?? 128000;
           final codec = StreamingFormatDetector.detectFromUri(
             uri,
             mimeType: mimeType,
+          );
+          _logger?.debug(
+            'YtStreamResolver',
+            'Accepted InnerTube adaptive candidate videoId=$videoId '
+                'client=$clientName clientId=${clientId ?? "<omitted>"} '
+                'itag=${itag ?? -1} mime=$cleanMime '
+                'clen=${contentLength ?? -1} hasPot=$hasPot '
+                'elapsedMs=${stopwatch.elapsedMilliseconds}',
           );
           candidates.add(
             YtAudioCandidate(
@@ -552,6 +680,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
               headers: clientHeaders,
               contentLength: contentLength,
               mimeType: cleanMime.isNotEmpty ? cleanMime : null,
+              itag: itag,
               artist: videoArtist,
               durationMs: videoDurationMs,
             ),
@@ -563,7 +692,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         _logger?.debug(
           'YtStreamResolver',
           'InnerTube adaptive audio candidates=${candidates.length} '
-              'for $videoId ($clientName) '
+              'for $videoId client=$clientName '
+              'clientId=${clientId ?? "<omitted>"} '
+              'elapsedMs=${stopwatch.elapsedMilliseconds} '
               'verifyReachability=$verifyReachability',
         );
         if (!verifyReachability) {
@@ -577,7 +708,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         _logger?.debug(
           'YtStreamResolver',
           'InnerTube adaptive reachability verified=${verified.length}/'
-              '${candidates.length} for $videoId ($clientName)',
+              '${candidates.length} for $videoId client=$clientName '
+              'clientId=${clientId ?? "<omitted>"} '
+              'elapsedMs=${stopwatch.elapsedMilliseconds}',
         );
         if (verified.isNotEmpty) {
           return verified;
@@ -590,10 +723,13 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         final uri = Uri.tryParse(hlsUrl);
         if (uri != null &&
             StreamingFormatDetector.isSupportedRemoteScheme(uri.scheme)) {
+          final hasPot = _hasNonZeroParam(uri, 'pot');
           _logger?.debug(
             'YtStreamResolver',
-            'InnerTube returned hlsManifestUrl for $videoId ($clientName): '
-                '${AppLogger.sanitizeUrlForLog(uri)}',
+            'InnerTube returned hlsManifestUrl for $videoId '
+                'client=$clientName clientId=${clientId ?? "<omitted>"} '
+                'hasPot=$hasPot elapsedMs=${stopwatch.elapsedMilliseconds} '
+                'url=${AppLogger.sanitizeUrlForLog(uri)}',
           );
           return <YtAudioCandidate>[
             YtAudioCandidate(
@@ -622,11 +758,38 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
             continue;
           }
           final mimeType = item['mimeType']?.toString() ?? '';
-          final bitrateBps = (item['bitrate'] as num?)?.toInt() ?? 128000;
+          final itag =
+              (item['itag'] as num?)?.toInt() ??
+              int.tryParse(uri.queryParameters['itag'] ?? '');
           final contentLength =
               int.tryParse(item['contentLength']?.toString() ?? '') ??
               int.tryParse(uri.queryParameters['clen'] ?? '');
           final cleanMime = mimeType.split(';').first.trim().toLowerCase();
+          final hasPot = _hasNonZeroParam(uri, 'pot');
+          final hasUmp = _hasNonZeroParam(uri, 'ump');
+          final hasSabr = _hasNonZeroParam(uri, 'sabr');
+          if (hasUmp || hasSabr) {
+            _logger?.warning(
+              'YtStreamResolver',
+              'Skipping InnerTube muxed URL for $videoId '
+                  'client=$clientName clientId=${clientId ?? "<omitted>"} '
+                  'itag=${itag ?? -1} mime=$cleanMime '
+                  'clen=${contentLength ?? -1} hasPot=$hasPot '
+                  'hasUmp=$hasUmp hasSabr=$hasSabr '
+                  'elapsedMs=${stopwatch.elapsedMilliseconds} '
+                  'url=${AppLogger.sanitizeUrlForLog(uri)}',
+            );
+            continue;
+          }
+          final bitrateBps = (item['bitrate'] as num?)?.toInt() ?? 128000;
+          _logger?.debug(
+            'YtStreamResolver',
+            'Accepted InnerTube muxed candidate videoId=$videoId '
+                'client=$clientName clientId=${clientId ?? "<omitted>"} '
+                'itag=${itag ?? -1} mime=$cleanMime '
+                'clen=${contentLength ?? -1} hasPot=$hasPot '
+                'elapsedMs=${stopwatch.elapsedMilliseconds}',
+          );
           candidates.add(
             YtAudioCandidate(
               uri: uri,
@@ -639,6 +802,7 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
               headers: clientHeaders,
               contentLength: contentLength,
               mimeType: cleanMime.isNotEmpty ? cleanMime : null,
+              itag: itag,
               artist: videoArtist,
               durationMs: videoDurationMs,
             ),
@@ -650,7 +814,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         _logger?.debug(
           'YtStreamResolver',
           'InnerTube muxed format candidates=${candidates.length} for '
-              '$videoId ($clientName) verifyReachability=$verifyReachability',
+              '$videoId client=$clientName clientId=${clientId ?? "<omitted>"} '
+              'elapsedMs=${stopwatch.elapsedMilliseconds} '
+              'verifyReachability=$verifyReachability',
         );
         if (!verifyReachability) {
           return candidates;
@@ -663,20 +829,26 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         _logger?.debug(
           'YtStreamResolver',
           'InnerTube muxed reachability verified=${verified.length}/'
-              '${candidates.length} for $videoId ($clientName)',
+              '${candidates.length} for $videoId client=$clientName '
+              'clientId=${clientId ?? "<omitted>"} '
+              'elapsedMs=${stopwatch.elapsedMilliseconds}',
         );
         return verified;
       }
 
       _logger?.debug(
         'YtStreamResolver',
-        'Direct InnerTube returned 0 playable URLs for $videoId ($clientName).',
+        'Direct InnerTube returned 0 playable URLs for $videoId '
+            'client=$clientName clientId=${clientId ?? "<omitted>"} '
+            'elapsedMs=${stopwatch.elapsedMilliseconds}.',
       );
       return const <YtAudioCandidate>[];
     } catch (error, stack) {
       _logger?.warning(
         'YtStreamResolver',
-        'Direct InnerTube extraction failed for $videoId: $error',
+        'Direct InnerTube extraction failed for $videoId '
+            'client=$baseClientName clientId=${baseClientId ?? "<omitted>"} '
+            'elapsedMs=${stopwatch.elapsedMilliseconds}: $error',
         error: error,
         stackTrace: stack,
       );
@@ -1175,6 +1347,11 @@ final class YtStreamResolver {
           profile.name == 'tv' ||
           profile.name == 'tvDowngraded' ||
           profile.name == 'safari';
+      final profileClientName = YoutubeExplodeStreamClient._extractClientName(
+        profile.client,
+      );
+      final profileClientId = innerTubeClientIdFor(profileClientName);
+      final attemptStopwatch = Stopwatch()..start();
       final attemptResult = await _resolveWithRetries(
         trimmedId,
         profile: profile,
@@ -1185,18 +1362,27 @@ final class YtStreamResolver {
         preferredMime: preferredMime,
         preferredCodec: preferredCodec,
       );
+      attemptStopwatch.stop();
 
       switch (attemptResult) {
         case Success<YtmPlayableStream>(:final value):
           _streamCache[cacheKey] = value;
+          final hasPot = YoutubeExplodeStreamClient._hasNonZeroParam(
+            value.uri,
+            'pot',
+          );
+          final itag = value.uri.queryParameters['itag'] ?? '-1';
           _logger.info(
             'YtStreamResolver',
             'Resolved $trimmedId client=${value.clientName} '
+                'clientId=${profileClientId ?? "<omitted>"} '
+                'itag=$itag hasPot=$hasPot '
                 'codec=${value.codec.name} '
                 'bitrateKbps=${value.bitrateKbps} '
                 'mime=${value.mimeType ?? "<none>"} '
                 'clen=${value.contentLength ?? 0} '
                 'isHls=${value.isHls} '
+                'elapsedMs=${attemptStopwatch.elapsedMilliseconds} '
                 'hasArtist=${value.artist != null && value.artist!.isNotEmpty} '
                 'durationMs=${value.durationMs ?? 0} '
                 'url=${AppLogger.sanitizeUrlForLog(value.uri)}',
@@ -1206,7 +1392,10 @@ final class YtStreamResolver {
           lastFailure = failure;
           _logger.warning(
             'YtStreamResolver',
-            'Client ${profile.name} failed for $trimmedId: ${failure.message}',
+            'Client ${profile.name} failed for $trimmedId '
+                'clientId=${profileClientId ?? "<omitted>"} '
+                'elapsedMs=${attemptStopwatch.elapsedMilliseconds}: '
+                '${failure.message}',
           );
       }
     }

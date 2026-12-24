@@ -1073,6 +1073,211 @@ void main() {
         );
       },
     );
+
+    test(
+      'retries same URI on TimeoutException then falls back to onRefreshStream',
+      () async {
+        final payload = buildPayload(128);
+        final expectedHash = sha256.convert(payload).toString();
+        final logger = AppLogger();
+        var initialAttempts = 0;
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/initial') {
+            initialAttempts++;
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+            try {
+              req.response.statusCode = HttpStatus.partialContent;
+              await req.response.close();
+            } catch (_) {
+              // Client already timed out and closed socket.
+            }
+            return;
+          }
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)!;
+          final spec = rangeHeader.replaceFirst('bytes=', '').split('-');
+          final start = int.parse(spec[0]);
+          final end = int.parse(spec[1]).clamp(0, payload.length - 1);
+          final slice = Uint8List.sublistView(payload, start, end + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'audio/webm');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          req.response.contentLength = slice.length;
+          req.response.add(slice);
+          await req.response.close();
+        });
+
+        final baseUrl = 'http://${server.address.host}:${server.port}';
+        final source = BoundedRangeAudioSource(
+          uri: Uri.parse('$baseUrl/initial'),
+          contentLength: payload.length,
+          mimeType: 'audio/webm',
+          clientName: 'visionOs',
+          chunkSizeBytes: 64,
+          chunkTimeout: const Duration(milliseconds: 80),
+          logger: logger,
+          onRefreshStream: ({String? failedClientName}) async {
+            return ResolvedTrackSource(
+              uri: Uri.parse('$baseUrl/refreshed'),
+              codec: AudioCodec.ogg,
+              requiresBoundedRanges: true,
+              contentLength: payload.length,
+              mimeType: 'audio/webm',
+              clientName: 'android',
+            );
+          },
+        );
+
+        // ignore: experimental_member_use
+        final response = await source.request();
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in response.stream) {
+          builder.add(chunk);
+        }
+        final received = builder.takeBytes();
+
+        expect(initialAttempts, 3); // 1 initial + 2 same-URI retries
+        expect(sha256.convert(received).toString(), expectedHash);
+        final logs = logger.exportText();
+        expect(logs, contains('TimeoutException'));
+        expect(logs, contains('retrying same URI 1/2'));
+        expect(logs, contains('retrying same URI 2/2'));
+        expect(logs, contains('onRefreshStream succeeded'));
+      },
+    );
+
+    test(
+      'recovers from mid-stream SocketException at exact byte offset (SHA-256 exact)',
+      () async {
+        final payload = buildPayload(192);
+        final expectedHash = sha256.convert(payload).toString();
+        final logger = AppLogger();
+        var dropSecondChunkOnce = true;
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((HttpRequest req) async {
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)!;
+          final spec = rangeHeader.replaceFirst('bytes=', '').split('-');
+          final start = int.parse(spec[0]);
+          final end = int.parse(spec[1]).clamp(0, payload.length - 1);
+          final slice = Uint8List.sublistView(payload, start, end + 1);
+          if (start == 64 && dropSecondChunkOnce) {
+            dropSecondChunkOnce = false;
+            final socket = await req.response.detachSocket(writeHeaders: false);
+            socket.write(
+              'HTTP/1.1 206 Partial Content\r\n'
+              'Content-Type: audio/webm\r\n'
+              'Content-Range: bytes $start-$end/${payload.length}\r\n'
+              'Content-Length: ${slice.length}\r\n'
+              'Connection: close\r\n'
+              '\r\n',
+            );
+            socket.add(slice.sublist(0, 20));
+            await socket.flush();
+            socket.destroy();
+            return;
+          }
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'audio/webm');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          req.response.contentLength = slice.length;
+          req.response.add(slice);
+          await req.response.close();
+        });
+
+        final source = BoundedRangeAudioSource(
+          uri: Uri.parse('http://${server.address.host}:${server.port}/audio'),
+          contentLength: payload.length,
+          mimeType: 'audio/webm',
+          chunkSizeBytes: 64,
+          logger: logger,
+        );
+
+        // ignore: experimental_member_use
+        final response = await source.request();
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in response.stream) {
+          builder.add(chunk);
+        }
+        final received = builder.takeBytes();
+
+        expect(received.length, payload.length);
+        expect(sha256.convert(received).toString(), expectedHash);
+        expect(logger.exportText(), contains('retrying 1/2'));
+      },
+    );
+
+    test(
+      'restores previous URI and metadata when refreshed chunk open throws',
+      () async {
+        final payload = buildPayload(128);
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/broken') {
+            req.response.statusCode = HttpStatus.internalServerError;
+            await req.response.close();
+            return;
+          }
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)!;
+          final spec = rangeHeader.replaceFirst('bytes=', '').split('-');
+          final start = int.parse(spec[0]);
+          if (start >= 64) {
+            req.response.statusCode = HttpStatus.forbidden;
+            await req.response.close();
+            return;
+          }
+          final end = int.parse(spec[1]).clamp(0, payload.length - 1);
+          final slice = Uint8List.sublistView(payload, start, end + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'audio/webm');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          req.response.contentLength = slice.length;
+          req.response.add(slice);
+          await req.response.close();
+        });
+
+        final baseUrl = 'http://${server.address.host}:${server.port}';
+        final initialUri = Uri.parse('$baseUrl/initial');
+        final source = BoundedRangeAudioSource(
+          uri: initialUri,
+          contentLength: payload.length,
+          mimeType: 'audio/webm',
+          clientName: 'visionOs',
+          chunkSizeBytes: 64,
+          onRefreshStream: ({String? failedClientName}) async {
+            return ResolvedTrackSource(
+              uri: Uri.parse('$baseUrl/broken'),
+              codec: AudioCodec.ogg,
+              requiresBoundedRanges: true,
+              contentLength: payload.length,
+              mimeType: 'audio/webm',
+              clientName: 'android',
+            );
+          },
+        );
+
+        // ignore: experimental_member_use
+        final response = await source.request();
+        await expectLater(
+          response.stream.drain<void>(),
+          throwsA(isA<HttpException>()),
+        );
+        expect(source.activeUri, initialUri);
+      },
+    );
   });
 }
 

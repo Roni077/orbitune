@@ -62,6 +62,9 @@ _AppSettings _$AppSettingsFromJson(Map<String, dynamic> json) => _AppSettings(
   maxCacheSizeMb:
       (json['maxCacheSizeMb'] as num?)?.toInt() ??
       AppConstants.defaultMaxCacheSizeMb,
+  autoSaveSessionLogs:
+      json['autoSaveSessionLogs'] as bool? ??
+      AppConstants.autoSaveSessionLogsDefault,
   homeSectionOrder:
       (json['homeSectionOrder'] as List<dynamic>?)
           ?.map((e) => e as String)
@@ -104,6 +107,7 @@ Map<String, dynamic> _$AppSettingsToJson(_AppSettings instance) =>
       'showNotifications': instance.showNotifications,
       'backgroundPlaybackEnabled': instance.backgroundPlaybackEnabled,
       'maxCacheSizeMb': instance.maxCacheSizeMb,
+      'autoSaveSessionLogs': instance.autoSaveSessionLogs,
       'homeSectionOrder': instance.homeSectionOrder,
       'hiddenHomeSections': instance.hiddenHomeSections,
     };

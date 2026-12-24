@@ -9,6 +9,9 @@ import 'package:orbitune/core/constants/app_constants.dart';
 /// Signature for forwarding formatted [AppLogger] lines to a console sink.
 typedef DebugLogPrinter = void Function(String line);
 
+/// Signature for observing every structured [LogEntry] recorded by [AppLogger].
+typedef LogEntryListener = void Function(LogEntry entry);
+
 /// Severity levels for structured [AppLogger] entries.
 enum LogLevel {
   /// Fine-grained diagnostic tracing.
@@ -85,9 +88,50 @@ final class AppLogger {
 
   final DebugLogPrinter? _debugPrinter;
   final ListQueue<LogEntry> _entries = ListQueue<LogEntry>();
+  final Set<LogEntryListener> _listeners = <LogEntryListener>{};
 
   /// Snapshot of recent log entries ordered oldest to newest.
   List<LogEntry> get entries => List<LogEntry>.unmodifiable(_entries);
+
+  /// Registers [listener] to receive every subsequent [LogEntry] recorded.
+  void addListener(LogEntryListener listener) {
+    _listeners.add(listener);
+  }
+
+  /// Unregisters a previously added [listener].
+  void removeListener(LogEntryListener listener) {
+    _listeners.remove(listener);
+  }
+
+  /// Formats [entry] as a URL-redacted single- or multi-line log record.
+  static String formatEntry(LogEntry entry) {
+    final safeMessage = sanitizeMessageUrls(entry.message);
+    final buffer = StringBuffer()
+      ..write(
+        '[${entry.timestamp.toIso8601String()}]'
+        '[${entry.level.name.toUpperCase()}][${entry.tag}] $safeMessage',
+      );
+    if (entry.error != null) {
+      buffer.write(' | error=${sanitizeMessageUrls(entry.error.toString())}');
+    }
+    buffer.writeln();
+    if (entry.stackTrace != null) {
+      buffer.writeln(entry.stackTrace);
+    }
+    return buffer.toString();
+  }
+
+  /// Formats drained native Kotlin log lines as a redacted report section.
+  static String formatNativeLogsSection(List<String> lines) {
+    if (lines.isEmpty) {
+      return '';
+    }
+    final buffer = StringBuffer()..writeln('--- Native Logs ---');
+    for (final line in lines) {
+      buffer.writeln(sanitizeMessageUrls(line));
+    }
+    return buffer.toString();
+  }
 
   /// Returns [uri] with sensitive signed query parameters removed.
   ///
@@ -189,7 +233,10 @@ final class AppLogger {
   }
 
   /// Formats all buffered entries as a redacted plain-text diagnostic report.
-  String exportText({String? header}) {
+  String exportText({
+    String? header,
+    List<String> nativeLogs = const <String>[],
+  }) {
     final now = DateTime.now().toUtc().toIso8601String();
     final buffer = StringBuffer()
       ..writeln('Orbitune Debug Log')
@@ -200,18 +247,11 @@ final class AppLogger {
     }
     buffer.writeln('---');
     for (final entry in _entries) {
-      final safeMessage = sanitizeMessageUrls(entry.message);
-      buffer.write(
-        '[${entry.timestamp.toIso8601String()}]'
-        '[${entry.level.name.toUpperCase()}][${entry.tag}] $safeMessage',
-      );
-      if (entry.error != null) {
-        buffer.write(' | error=${sanitizeMessageUrls(entry.error.toString())}');
-      }
-      buffer.writeln();
-      if (entry.stackTrace != null) {
-        buffer.writeln(entry.stackTrace);
-      }
+      buffer.write(formatEntry(entry));
+    }
+    final nativeSection = formatNativeLogsSection(nativeLogs);
+    if (nativeSection.isNotEmpty) {
+      buffer.write(nativeSection);
     }
     return buffer.toString();
   }
@@ -274,6 +314,16 @@ final class AppLogger {
       customPrinter(consoleLine.toString());
     } else if (!kReleaseMode) {
       debugPrint(consoleLine.toString(), wrapWidth: 1024);
+    }
+
+    if (_listeners.isNotEmpty) {
+      for (final listener in List<LogEntryListener>.of(_listeners)) {
+        try {
+          listener(entry);
+        } catch (_) {
+          // Keep logging non-fatal even if an observer fails.
+        }
+      }
     }
   }
 }

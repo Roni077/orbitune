@@ -127,6 +127,7 @@ sealed class AppSettings with _$AppSettings {
     @Default(true) bool showNotifications,
     @Default(true) bool backgroundPlaybackEnabled,
     @Default(AppConstants.defaultMaxCacheSizeMb) int maxCacheSizeMb,
+    @Default(AppConstants.autoSaveSessionLogsDefault) bool autoSaveSessionLogs,
     @Default(AppConstants.defaultHomeSectionOrder)
     List<String> homeSectionOrder,
     @Default(<String>[]) List<String> hiddenHomeSections,

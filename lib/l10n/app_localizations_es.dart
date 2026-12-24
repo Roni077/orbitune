@@ -1432,6 +1432,14 @@ class AppLocalizationsEs extends AppLocalizations {
   String get commonLoadMore => 'Cargar más';
 
   @override
+  String get settingsAutoSaveSessionLogs =>
+      'Guardar registros de sesión automáticamente';
+
+  @override
+  String get settingsAutoSaveSessionLogsSubtitle =>
+      'Guarda registros redactados en Download/Orbitune tras cada sesión';
+
+  @override
   String get settingsExportDebugLogs => 'Guardar registros en Descargas';
 
   @override

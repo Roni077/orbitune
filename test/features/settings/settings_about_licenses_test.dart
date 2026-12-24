@@ -9,6 +9,8 @@ import 'package:orbitune/core/constants/app_constants.dart';
 import 'package:orbitune/core/database/database_helper.dart';
 import 'package:orbitune/core/di/core_providers.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
+import 'package:orbitune/core/logging/debug_log_exporter.dart';
+import 'package:orbitune/core/logging/session_log_writer.dart';
 import 'package:orbitune/core/routing/app_routes.dart';
 import 'package:orbitune/features/settings/data/settings_repository.dart';
 import 'package:orbitune/features/settings/presentation/settings_notifier.dart';
@@ -234,6 +236,7 @@ void main() {
       required SharedPreferences prefs,
       required DatabaseHelper dbHelper,
       required AppLogger logger,
+      SessionLogWriter? sessionLogWriter,
       DebugLogShareCallback? onShareDebugLogs,
     }) async {
       await tester.pumpWidget(
@@ -242,6 +245,8 @@ void main() {
             sharedPreferencesProvider.overrideWithValue(prefs),
             databaseHelperProvider.overrideWithValue(dbHelper),
             appLoggerProvider.overrideWithValue(logger),
+            if (sessionLogWriter != null)
+              sessionLogWriterProvider.overrideWithValue(sessionLogWriter),
           ],
           child: MaterialApp(
             localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -274,11 +279,20 @@ void main() {
                 '?itag=251&sig=SECRET_SIG&pot=SECRET_POT',
           );
 
-        MethodCall? capturedCall;
+        MethodCall? capturedSaveCall;
+        var drainCallCount = 0;
         String? sharedText;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(debugLogChannel, (MethodCall call) async {
-              capturedCall = call;
+              if (call.method == 'drainNativeLogs') {
+                drainCallCount++;
+                return <String>[
+                  '[2026-12-24T10:30:00Z][DEBUG][YtSession] '
+                      'https://rr1.googlevideo.com/videoplayback'
+                      '?itag=140&sig=NATIVE_SECRET',
+                ];
+              }
+              capturedSaveCall = call;
               return <String, Object?>{
                 'displayPath':
                     'Download/Orbitune/orbitune_debug_20261221_063045.log',
@@ -308,9 +322,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(capturedCall?.method, 'saveToDownloads');
+        expect(drainCallCount, 1);
+        expect(capturedSaveCall?.method, 'saveToDownloads');
         final args = Map<String, Object?>.from(
-          capturedCall!.arguments as Map<Object?, Object?>,
+          capturedSaveCall!.arguments as Map<Object?, Object?>,
         );
         expect(
           args['fileName'] as String,
@@ -320,6 +335,9 @@ void main() {
         expect(exportedContent, contains('itag=251'));
         expect(exportedContent, isNot(contains('SECRET_SIG')));
         expect(exportedContent, isNot(contains('SECRET_POT')));
+        expect(exportedContent, contains('--- Native Logs ---'));
+        expect(exportedContent, contains('itag=140'));
+        expect(exportedContent, isNot(contains('NATIVE_SECRET')));
         expect(exportedContent, contains('Platform:'));
 
         expect(
@@ -339,6 +357,9 @@ void main() {
         expect(sharedText, contains('itag=251'));
         expect(sharedText, isNot(contains('SECRET_SIG')));
         expect(sharedText, isNot(contains('SECRET_POT')));
+        expect(sharedText, contains('--- Native Logs ---'));
+        expect(sharedText, contains('itag=140'));
+        expect(sharedText, isNot(contains('NATIVE_SECRET')));
       },
     );
 
@@ -351,6 +372,9 @@ void main() {
 
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(debugLogChannel, (MethodCall call) async {
+              if (call.method == 'drainNativeLogs') {
+                return <String>[];
+              }
               throw PlatformException(code: 'IO_ERROR', message: 'Disk full');
             });
         addTearDown(
@@ -386,11 +410,14 @@ void main() {
         final logger = AppLogger(debugPrinter: (_) {});
 
         final completer = Completer<Map<String, Object?>>();
-        var callCount = 0;
+        var saveCallCount = 0;
 
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(debugLogChannel, (MethodCall call) {
-              callCount++;
+              if (call.method == 'drainNativeLogs') {
+                return Future<List<String>>.value(const <String>[]);
+              }
+              saveCallCount++;
               return completer.future;
             });
         addTearDown(
@@ -418,7 +445,7 @@ void main() {
 
         await tester.tap(tileFinder, warnIfMissed: false);
         await tester.pump();
-        expect(callCount, 1);
+        expect(saveCallCount, 1);
 
         completer.complete(<String, Object?>{
           'displayPath': 'Download/Orbitune/orbitune_debug_pending.log',
@@ -434,6 +461,75 @@ void main() {
           ),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'Auto-save session logs toggle defaults ON, persists changes, syncs SessionLogWriter, and resets cleanly',
+      (WidgetTester tester) async {
+        final env = await setupEnv();
+        addTearDown(env.dbHelper.close);
+        final logger = AppLogger(debugPrinter: (_) {});
+        final writer = SessionLogWriter(
+          logger: logger,
+          exporter: DebugLogExporter(),
+        );
+        addTearDown(writer.dispose);
+
+        await pumpStorageScreen(
+          tester,
+          prefs: env.prefs,
+          dbHelper: env.dbHelper,
+          logger: logger,
+          sessionLogWriter: writer,
+        );
+
+        final switchFinder = find.byKey(
+          const ValueKey<String>('setting_auto_save_session_logs'),
+        );
+        expect(switchFinder, findsOneWidget);
+        expect(tester.widget<SwitchListTile>(switchFinder).value, isTrue);
+        expect(writer.isEnabled, isTrue);
+
+        // Toggle OFF and verify persistence + SessionLogWriter sync.
+        await tester.tap(switchFinder);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(switchFinder).value, isFalse);
+        expect(writer.isEnabled, isFalse);
+        expect(
+          env.prefs.getString(AppConstants.settingsPrefsKey),
+          contains('"autoSaveSessionLogs":false'),
+        );
+
+        // Toggle back ON.
+        await tester.tap(switchFinder);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(switchFinder).value, isTrue);
+        expect(writer.isEnabled, isTrue);
+        expect(
+          env.prefs.getString(AppConstants.settingsPrefsKey),
+          contains('"autoSaveSessionLogs":true'),
+        );
+
+        // Toggle OFF then reset settings -> restores ON and re-enables writer.
+        await tester.tap(switchFinder);
+        await tester.pumpAndSettle();
+        expect(writer.isEnabled, isFalse);
+
+        final resetTile = find.byKey(
+          const ValueKey<String>('setting_reset_settings'),
+        );
+        await tester.ensureVisible(resetTile);
+        await tester.pumpAndSettle();
+        await tester.tap(resetTile);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('dialog_confirm_btn')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.widget<SwitchListTile>(switchFinder).value, isTrue);
+        expect(writer.isEnabled, isTrue);
       },
     );
   });

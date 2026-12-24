@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/error/error_handler.dart';
@@ -98,6 +100,27 @@ void main() {
         ran = true;
       });
       expect(ran, isTrue);
+    });
+
+    test('invokes onFatalError hook on uncaught zoned error', () async {
+      final hookCalled = Completer<void>();
+      var fatalHookCalls = 0;
+      final handler = ErrorHandler(
+        AppLogger(debugPrinter: (_) {}),
+        onFatalError: () async {
+          fatalHookCalls++;
+          if (!hookCalled.isCompleted) {
+            hookCalled.complete();
+          }
+        },
+      );
+
+      await handler.runGuarded(() {
+        scheduleMicrotask(() => throw StateError('uncaught boom'));
+      });
+
+      await hookCalled.future.timeout(const Duration(seconds: 5));
+      expect(fatalHookCalls, 1);
     });
   });
 }

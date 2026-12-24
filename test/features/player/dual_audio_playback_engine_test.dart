@@ -984,8 +984,340 @@ void main() {
           'yt_slow',
           'yt_tail',
         ]);
-        expect(players[0].loadedSources.length, 3);
+        // Unresolved remote tracks are never loaded as invalid.orbitune.local
+        // placeholders into just_audio.
+        expect(players[0].loadedSources.length, 1);
+        expect(
+          players[0].loadedSources.whereType<UriAudioSource>().any(
+            (UriAudioSource s) =>
+                s.uri.toString().contains('invalid.orbitune.local'),
+          ),
+          isFalse,
+        );
         resolveGate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(players[0].loadedSources.length, 3);
+        expect(
+          players[0].loadedSources.whereType<UriAudioSource>().any(
+            (UriAudioSource s) =>
+                s.uri.toString().contains('invalid.orbitune.local'),
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'ignores adjacent and unresolved EnginePlaybackException without interrupting active track',
+      () async {
+        final logger = AppLogger();
+        final players = <FakeAudioEnginePlayer>[];
+        var everReconnected = false;
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.webm'),
+                codec: AudioCodec.ogg,
+                clientName: 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: logger),
+            logger: logger,
+          ),
+          logger: logger,
+          retryDelayBuilder: (_) => const Duration(milliseconds: 5),
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        final sub = engine.stateStream.listen((PlaybackStateSnapshot s) {
+          if (s.isReconnecting) everReconnected = true;
+        });
+        addTearDown(sub.cancel);
+
+        await engine.setQueue(sampleTracks().take(2).toList(), initialIndex: 0);
+        expect(players[0].loadedSources.length, 2);
+        expect(engine.state.currentIndex, 0);
+
+        // Error from preloaded adjacent index 1 must not interrupt index 0.
+        players[0].emitError(
+          const EnginePlaybackException(
+            code: 2001,
+            index: 1,
+            message: 'Unable to resolve host',
+            processingState: EngineProcessingState.buffering,
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        expect(everReconnected, isFalse);
+        expect(engine.state.status, PlayerStatus.ready);
+        expect(engine.state.currentIndex, 0);
+        expect(
+          logger.entries.any(
+            (LogEntry e) => e.message.contains(
+              'Ignoring non-active playback error code=2001 playerIndex=1',
+            ),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'playNext and addToQueue during PlayerStatus.loading reconcile cleanly without desync',
+      () async {
+        final players = <FakeAudioEnginePlayer>[];
+        final firstGate = Completer<void>();
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            if (track.id == 'yt_first') {
+              await firstGate.future;
+            }
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.webm'),
+                codec: AudioCodec.ogg,
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: AppLogger()),
+          ),
+          logger: AppLogger(),
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(() async {
+          if (!firstGate.isCompleted) firstGate.complete();
+          await engine.dispose();
+        });
+
+        final setQueueFuture = engine.setQueue(const <Track>[
+          Track(
+            id: 'yt_first',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'First',
+            artist: 'Artist',
+          ),
+        ]);
+        await Future<void>.delayed(Duration.zero);
+        expect(engine.state.status, PlayerStatus.loading);
+
+        await engine.playNext(
+          const Track(
+            id: 'yt_next',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'Next',
+            artist: 'Artist',
+          ),
+        );
+        await engine.addToQueue(
+          const Track(
+            id: 'yt_tail',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'Tail',
+            artist: 'Artist',
+          ),
+        );
+        expect(engine.state.queue.map((Track t) => t.id), <String>[
+          'yt_first',
+          'yt_next',
+          'yt_tail',
+        ]);
+
+        firstGate.complete();
+        await setQueueFuture;
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        expect(players[0].loadedSources.length, 3);
+        expect(
+          players[0].loadedSources.whereType<UriAudioSource>().any(
+            (UriAudioSource s) =>
+                s.uri.toString().contains('invalid.orbitune.local'),
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'switches directUri to boundedRange on generic Source error (code 0) and IO error (2000)',
+      () async {
+        final players = <FakeAudioEnginePlayer>[];
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.webm'),
+                codec: AudioCodec.ogg,
+                requiresBoundedRanges: false,
+                mimeType: 'audio/webm',
+                clientName: forceRefresh ? 'android' : 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: AppLogger()),
+          ),
+          logger: AppLogger(),
+          retryDelayBuilder: (_) => const Duration(milliseconds: 5),
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        for (final entry in <(String, EnginePlaybackException)>[
+          (
+            'vid_src_err',
+            const EnginePlaybackException(
+              code: 0,
+              message: 'Source error',
+              processingState: EngineProcessingState.buffering,
+            ),
+          ),
+          (
+            'vid_io_2000',
+            const EnginePlaybackException(
+              code: 2000,
+              message: 'IO unspecified',
+              processingState: EngineProcessingState.buffering,
+            ),
+          ),
+        ]) {
+          await engine.playTrack(
+            Track(
+              id: entry.$1,
+              sourceType: TrackSourceType.youtubeMusic,
+              externalId: entry.$1,
+              title: entry.$1,
+              artist: 'Artist',
+            ),
+          );
+          expect(players[0].loadedSources.single, isA<UriAudioSource>());
+          expect(
+            players[0].loadedSources.single,
+            isNot(isA<BoundedRangeAudioSource>()),
+          );
+
+          players[0].emitError(entry.$2);
+          await engine.stateStream
+              .firstWhere((PlaybackStateSnapshot s) => s.isReconnecting)
+              .timeout(const Duration(seconds: 2));
+          await engine.stateStream
+              .firstWhere(
+                (PlaybackStateSnapshot s) =>
+                    !s.isReconnecting && s.status == PlayerStatus.ready,
+              )
+              .timeout(const Duration(seconds: 2));
+
+          expect(
+            players[0].loadedSources.single,
+            isA<BoundedRangeAudioSource>(),
+          );
+        }
+      },
+    );
+
+    test(
+      'logs full diagnostic context before emitting user-safe Playback interrupted error',
+      () async {
+        final logger = AppLogger();
+        final players = <FakeAudioEnginePlayer>[];
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.webm'),
+                codec: AudioCodec.ogg,
+                clientName: 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: logger),
+            logger: logger,
+          ),
+          logger: logger,
+          retryDelayBuilder: (_) => Duration.zero,
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        await engine.playTrack(
+          const Track(
+            id: 'vid_diag_fail',
+            sourceType: TrackSourceType.youtubeMusic,
+            externalId: 'vid_diag_fail',
+            title: 'Diag Fail',
+            artist: 'Artist',
+            durationMs: 120000,
+          ),
+        );
+        players[0].emitPosition(const Duration(seconds: 15));
+        await Future<void>.delayed(Duration.zero);
+        players[0].throwOnSetSources = true;
+        players[0].emitError(
+          const EnginePlaybackException(
+            code: 2000,
+            index: 0,
+            message: 'Source error',
+            processingState: EngineProcessingState.buffering,
+          ),
+        );
+        await engine.stateStream
+            .firstWhere(
+              (PlaybackStateSnapshot s) => s.status == PlayerStatus.error,
+            )
+            .timeout(const Duration(seconds: 2));
+
+        final logs = logger.exportText();
+        expect(logs, contains('Playback error trackId=vid_diag_fail'));
+        expect(logs, contains('code=2000'));
+        expect(logs, contains('index=0'));
+        expect(logs, contains('state=buffering'));
+        expect(logs, contains('message=Source error'));
+        expect(logs, contains('Playback failed trackId=vid_diag_fail'));
+        expect(logs, contains('client=visionOs'));
+        expect(logs, contains('codec=ogg'));
+        expect(logs, contains('transport='));
+        expect(logs, contains('posMs=15000'));
+        expect(logs, contains('durMs='));
+        expect(logs, contains('bufferedMs='));
+        expect(logs, contains('attempt=3/3'));
+        expect(
+          engine.state.activeFailure?.message,
+          contains('Playback interrupted'),
+        );
       },
     );
 

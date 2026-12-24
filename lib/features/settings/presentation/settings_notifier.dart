@@ -55,6 +55,7 @@ class SettingsNotifier extends _$SettingsNotifier {
     final result = await ref.read(settingsRepositoryProvider).reset();
     if (result case Success<AppSettings>(:final value)) {
       state = value;
+      ref.read(sessionLogWriterProvider).setEnabled(value.autoSaveSessionLogs);
     }
     return result;
   }
@@ -75,6 +76,9 @@ class SettingsNotifier extends _$SettingsNotifier {
         try {
           final parsed = AppSettings.fromJson(restoredSettings);
           state = parsed;
+          ref
+              .read(sessionLogWriterProvider)
+              .setEnabled(parsed.autoSaveSessionLogs);
           await ref.read(settingsRepositoryProvider).save(parsed);
         } catch (_) {
           // Keep existing valid settings if an older backup omits/changes fields.
