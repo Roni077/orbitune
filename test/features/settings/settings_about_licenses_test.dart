@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -226,6 +227,113 @@ void main() {
         await tester.tap(find.text('Space Grotesk Font (SIL OFL 1.1)'));
         await tester.pumpAndSettle();
         expect(find.byType(AlertDialog), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Settings switches between Simplified Chinese, Traditional Chinese, System default, and resets to English',
+      (WidgetTester tester) async {
+        final env = await setupEnv();
+        addTearDown(env.dbHelper.close);
+
+        String? persistedLocaleCode() {
+          final raw = env.prefs.getString(AppConstants.settingsPrefsKey);
+          if (raw == null) return null;
+          final decoded = jsonDecode(raw) as Map<String, Object?>;
+          return decoded['localeCode'] as String?;
+        }
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sharedPreferencesProvider.overrideWithValue(env.prefs),
+              databaseHelperProvider.overrideWithValue(env.dbHelper),
+              settingsRepositoryProvider.overrideWith(
+                (ref) => SettingsRepository(
+                  preferences: env.prefs,
+                  logger: ref.watch(appLoggerProvider),
+                  emptyDiskCache: () async {},
+                ),
+              ),
+            ],
+            child: const OrbituneApp(initialLocation: AppRoutes.settings),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        Future<void> selectLanguage(String label) async {
+          await tester.tap(
+            find.byKey(const ValueKey<String>('setting_language')),
+          );
+          await tester.pumpAndSettle();
+          final option = find.text(label).last;
+          await tester.ensureVisible(option);
+          await tester.pumpAndSettle();
+          await tester.tap(option);
+          await tester.pumpAndSettle();
+        }
+
+        // Switch to Simplified Chinese ('zh')
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_appearance')),
+        );
+        await tester.pumpAndSettle();
+        await selectLanguage('简体中文');
+        expect(find.text('外观'), findsWidgets);
+        expect(persistedLocaleCode(), 'zh');
+
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        expect(find.text('设置'), findsWidgets);
+
+        // Switch to Traditional Chinese ('zh_Hant')
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_appearance')),
+        );
+        await tester.pumpAndSettle();
+        await selectLanguage('繁體中文');
+        expect(find.text('外觀'), findsWidgets);
+        expect(persistedLocaleCode(), 'zh_Hant');
+
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        expect(find.text('設定'), findsWidgets);
+
+        // Switch back to System default (verifies '' sentinel clears localeCode to null)
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_appearance')),
+        );
+        await tester.pumpAndSettle();
+        await selectLanguage('系統預設');
+        expect(persistedLocaleCode(), isNull);
+
+        // Switch to Simplified Chinese again, then reset settings to restore English
+        await selectLanguage('简体中文');
+        expect(persistedLocaleCode(), 'zh');
+
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('settings_nav_storage')),
+        );
+        await tester.pumpAndSettle();
+
+        final resetTile = find.byKey(
+          const ValueKey<String>('setting_reset_settings'),
+        );
+        await tester.ensureVisible(resetTile);
+        await tester.pumpAndSettle();
+        await tester.tap(resetTile);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('dialog_confirm_btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(persistedLocaleCode(), isNull);
+
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        expect(find.text('Settings'), findsWidgets);
       },
     );
 

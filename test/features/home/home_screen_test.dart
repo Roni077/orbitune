@@ -991,6 +991,64 @@ void main() {
       },
     );
 
+    for (final (localeName, locale, expectedLabels)
+        in <(String, Locale, Map<HomeDashboardTab, String>)>[
+          (
+            'Simplified Chinese',
+            const Locale('zh'),
+            const <HomeDashboardTab, String>{
+              HomeDashboardTab.forYou: '推荐',
+              HomeDashboardTab.trending: '趋势',
+              HomeDashboardTab.releases: '新发行',
+              HomeDashboardTab.moods: '心情',
+            },
+          ),
+          (
+            'Traditional Chinese',
+            const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
+            const <HomeDashboardTab, String>{
+              HomeDashboardTab.forYou: '為你推薦',
+              HomeDashboardTab.trending: '熱門趨勢',
+              HomeDashboardTab.releases: '最新發行',
+              HomeDashboardTab.moods: '心情',
+            },
+          ),
+        ]) {
+      testWidgets(
+        'renders $localeName locale on 360dp narrow phone at 1.4x text scale with long titles without overflow',
+        (WidgetTester tester) async {
+          await tester.binding.setSurfaceSize(const Size(360, 800));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+
+          await tester.pumpWidget(
+            _buildHomeHarness(
+              notifier: _StubHomeNotifier(
+                _buildRichHomeState(longTitles: true),
+              ),
+              locale: locale,
+              mediaQuery: const MediaQueryData(
+                size: Size(360, 800),
+                textScaler: TextScaler.linear(1.4),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          for (final entry in expectedLabels.entries) {
+            await _tapModeTab(tester, entry.key);
+            expect(
+              find.descendant(
+                of: find.byKey(entry.key.widgetKey),
+                matching: find.text(entry.value),
+              ),
+              findsOneWidget,
+            );
+            expect(tester.takeException(), isNull);
+          }
+        },
+      );
+    }
+
     for (final (themeName, theme) in <(String, ThemeData)>[
       ('Light', AppTheme.light(useDynamicColor: false)),
       ('Obsidian Dark', AppTheme.dark(amoled: false, useDynamicColor: false)),

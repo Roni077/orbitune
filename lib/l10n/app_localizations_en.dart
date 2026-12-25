@@ -200,6 +200,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsLanguageEs => 'Español';
 
   @override
+  String get settingsLanguageZh => '简体中文';
+
+  @override
+  String get settingsLanguageZhHant => '繁體中文';
+
+  @override
   String get settingsSectionPlayback => 'Playback & Audio';
 
   @override

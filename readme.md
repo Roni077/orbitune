@@ -26,7 +26,7 @@
   - Native Android `AudioEffectsChannel.kt` (`DynamicsProcessing` 10-band EQ, treble, stereo balance on API 28+; `AndroidEqualizer` fallback on API 24–27; `BassBoost`, `Virtualizer`, `Visualizer` FFT) + `AndroidLoudnessEnhancer` normalization & ReplayGain.
   - Internet Radio manager supporting M3U/M3U8/PLS playlists, direct HTTP/HTTPS/HLS streams, live ICY `StreamTitle` updates, and optional zero-key Radio Browser search.
 - **Modern Adaptive UI (`23 / 23` Screens):**
-  - Material 3 Expressive (`flex_color_scheme` + `dynamic_color` + offline `SpaceGrotesk` & `Inter` fonts) with System, Light, Obsidian Dark (`#0F0F23`), and AMOLED (`#000000`) themes, adaptive `< 600dp` / `600dp` / `1024dp` layouts, reduced-motion support, and full EN/ES localization.
+  - Material 3 Expressive (`flex_color_scheme` + `dynamic_color` + offline `SpaceGrotesk` & `Inter` fonts) with System, Light, Obsidian Dark (`#0F0F23`), and AMOLED (`#000000`) themes, adaptive `< 600dp` / `600dp` / `1024dp` layouts, reduced-motion support, and full EN/ES/ZH/ZH-Hant localization (English, Spanish, Simplified Chinese, and Traditional Chinese).
 
 ---
 

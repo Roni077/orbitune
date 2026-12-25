@@ -289,21 +289,28 @@ class SettingsAppearanceScreen extends ConsumerWidget {
               title: Text(l10n.settingsLanguage),
               subtitle: Text(_localeLabel(l10n, settings.localeCode)),
               trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => _showOptionSheet<String?>(
+              onTap: () => _showOptionSheet<String>(
                 context: context,
                 title: l10n.settingsLanguage,
-                currentValue: settings.localeCode,
-                options: <({String label, String? subtitle, String? value})>[
+                currentValue: settings.localeCode ?? '',
+                options: <({String label, String? subtitle, String value})>[
                   (
-                    value: null,
+                    value: '',
                     label: l10n.settingsLanguageSystem,
                     subtitle: null,
                   ),
                   (value: 'en', label: l10n.settingsLanguageEn, subtitle: null),
                   (value: 'es', label: l10n.settingsLanguageEs, subtitle: null),
+                  (value: 'zh', label: l10n.settingsLanguageZh, subtitle: null),
+                  (
+                    value: 'zh_Hant',
+                    label: l10n.settingsLanguageZhHant,
+                    subtitle: null,
+                  ),
                 ],
-                onSelected: (String? val) => notifier.updateSettings(
-                  (AppSettings s) => s.copyWith(localeCode: val),
+                onSelected: (String val) => notifier.updateSettings(
+                  (AppSettings s) =>
+                      s.copyWith(localeCode: val.isEmpty ? null : val),
                 ),
               ),
             ),
@@ -1140,6 +1147,8 @@ String _thumbnailQualityLabel(
 String _localeLabel(AppLocalizations l10n, String? code) => switch (code) {
   'en' => l10n.settingsLanguageEn,
   'es' => l10n.settingsLanguageEs,
+  'zh' => l10n.settingsLanguageZh,
+  'zh_Hant' => l10n.settingsLanguageZhHant,
   _ => l10n.settingsLanguageSystem,
 };
 

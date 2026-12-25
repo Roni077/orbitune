@@ -77,6 +77,8 @@
   "settingsLanguageSystem": "System default",
   "settingsLanguageEn": "English",
   "settingsLanguageEs": "Español",
+  "settingsLanguageZh": "简体中文",
+  "settingsLanguageZhHant": "繁體中文",
   "settingsSectionPlayback": "Playback & Audio",
   "settingsAudioQuality": "Streaming audio quality",
   "settingsQualityLow": "Low (Data Saver)",

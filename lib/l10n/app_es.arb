@@ -60,6 +60,8 @@
   "settingsLanguageSystem": "Predeterminado del sistema",
   "settingsLanguageEn": "English",
   "settingsLanguageEs": "Español",
+  "settingsLanguageZh": "简体中文",
+  "settingsLanguageZhHant": "繁體中文",
   "settingsSectionPlayback": "Reproducción y Audio",
   "settingsAudioQuality": "Calidad de audio",
   "settingsQualityLow": "Baja (Ahorro)",
