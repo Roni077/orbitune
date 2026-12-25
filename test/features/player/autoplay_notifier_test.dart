@@ -89,6 +89,7 @@ void main() {
             Track track,
             AudioQualityPreference quality, {
             bool forceRefresh = false,
+            bool Function()? isCancelled,
           }) async => Result.success(
             ResolvedTrackSource(
               uri: Uri.parse('https://example.com/${track.id}.m4a'),

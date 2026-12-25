@@ -40,6 +40,9 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
   static const String _homeCacheKey = 'ytm.home_sections.v1';
   static const String _chartsCacheKey = 'ytm.charts.v2';
   static const String _exploreCacheKey = 'ytm.explore.v2';
+  static const int _maxLoggedMissingArtistKeys = 256;
+
+  final Set<String> _loggedMissingArtistKeys = <String>{};
 
   @override
   Future<Result<CachedResponse<List<YtmHomeSection>>>> getHomeSections({
@@ -585,6 +588,8 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     String? preferredMimeType,
     AudioCodec? preferredCodec,
     bool preserveCodec = false,
+    bool excludeFailedClients = false,
+    bool Function()? isCancelled,
   }) => _streamResolver.resolvePlayableStream(
     videoId,
     quality: quality,
@@ -592,6 +597,8 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     preferredMimeType: preferredMimeType,
     preferredCodec: preferredCodec,
     preserveCodec: preserveCodec,
+    excludeFailedClients: excludeFailedClients,
+    isCancelled: isCancelled,
   );
 
   @override
@@ -1020,6 +1027,14 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     required String id,
     required String rawArtist,
   }) {
+    final key = '$source:$id';
+    if (_loggedMissingArtistKeys.contains(key)) {
+      return;
+    }
+    if (_loggedMissingArtistKeys.length >= _maxLoggedMissingArtistKeys) {
+      _loggedMissingArtistKeys.remove(_loggedMissingArtistKeys.first);
+    }
+    _loggedMissingArtistKeys.add(key);
     _logger.warning(
       'YouTubeMusicRepo',
       'Missing/unknown artist in $source for id=$id (raw="$rawArtist")',

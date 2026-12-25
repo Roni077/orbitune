@@ -38,9 +38,32 @@ Map<String, String> clientRequestHeaders(YoutubeApiClient client) {
 /// Queries related to media streams of YouTube videos.
 class StreamClient {
   static final _logger = Logger('YoutubeExplode.StreamsClient');
+  static const int _maxProbeAttempts = 6;
   final YoutubeHttpClient _httpClient;
   final StreamController _controller;
   final BaseJSChallengeSolver? _jsChallengeSolver;
+
+  static bool _hasValidHttpHost(Uri url) =>
+      url.hasAuthority &&
+      url.host.isNotEmpty &&
+      (url.scheme == 'http' || url.scheme == 'https');
+
+  static List<StreamInfo> _selectProbeCandidates(List<StreamInfo> streams) {
+    final ordered = <StreamInfo>[
+      ...streams.whereType<AudioOnlyStreamInfo>(),
+      ...streams.whereType<HlsAudioStreamInfo>(),
+      ...streams.whereType<AudioStreamInfo>(),
+      ...streams,
+    ];
+    final seenTags = <int>{};
+    final candidates = <StreamInfo>[];
+    for (final stream in ordered) {
+      if (!seenTags.add(stream.tag)) continue;
+      candidates.add(stream);
+      if (candidates.length >= _maxProbeAttempts) break;
+    }
+    return candidates;
+  }
 
   /// Initializes an instance of [StreamClient]
   StreamClient(this._httpClient, {BaseJSChallengeSolver? jsSolver})
@@ -120,11 +143,13 @@ class StreamClient {
           'Getting stream manifest for video $videoId with client: ${client.payload['context']['client']['clientName']}');
       try {
         await retry(_httpClient, () async {
-          final streams = await _getStreams(
+          final rawStreams = await _getStreams(
             videoId,
             ytClient: client,
             requireWatchPage: requireWatchPage,
           ).toList();
+          final streams =
+              rawStreams.where((s) => _hasValidHttpHost(s.url)).toList();
           if (streams.isEmpty) {
             throw VideoUnavailableException(
               'Video "$videoId" does not contain any playable streams.',
@@ -134,16 +159,52 @@ class StreamClient {
           // Must use the same User-Agent/headers the client used to obtain
           // this URL, or googlevideo.com will return 403 even for a
           // perfectly valid, PO-Token-exempt stream.
-          final response = await _httpClient.head(
-            streams.first.url,
-            headers: clientRequestHeaders(client),
-          );
-          if (response.statusCode == 403) {
-            throw YoutubeExplodeException(
-              'Video $videoId returned 403 (stream: ${streams.first.tag})',
+          final headers = clientRequestHeaders(client);
+          final probeCandidates = _selectProbeCandidates(streams);
+          final rejectedUrls = <Uri>{};
+          int? last403Tag;
+          Object? lastProbeError;
+          StackTrace? lastProbeStack;
+          var probeSucceeded = false;
+
+          for (final candidate in probeCandidates) {
+            try {
+              final response = await _httpClient.head(
+                candidate.url,
+                headers: headers,
+              );
+              if (response.statusCode == 403) {
+                rejectedUrls.add(candidate.url);
+                last403Tag = candidate.tag;
+                continue;
+              }
+              probeSucceeded = true;
+              break;
+            } on HttpClientClosedException {
+              rethrow;
+            } catch (e, s) {
+              lastProbeError = e;
+              lastProbeStack = s;
+            }
+          }
+
+          if (!probeSucceeded) {
+            if (last403Tag != null) {
+              throw YoutubeExplodeException(
+                'Video $videoId returned 403 (stream: $last403Tag)',
+              );
+            }
+            if (lastProbeError != null && lastProbeStack != null) {
+              Error.throwWithStackTrace(lastProbeError, lastProbeStack);
+            }
+            throw VideoUnavailableException(
+              'Video "$videoId" does not contain any playable streams.',
             );
           }
-          uniqueStreams.addAll(streams);
+
+          uniqueStreams.addAll(
+            streams.where((s) => !rejectedUrls.contains(s.url)),
+          );
         });
       } catch (e, s) {
         _logger.severe(
@@ -390,6 +451,12 @@ class StreamClient {
       try {
         url = Uri.parse(stream.url);
       } catch (e) {
+        continue;
+      }
+      if (!_hasValidHttpHost(url)) {
+        _logger.fine(
+          'Skipping stream itag $itag with empty or hostless URL.',
+        );
         continue;
       }
 

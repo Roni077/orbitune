@@ -225,9 +225,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     } catch (error, stack) {
       _logger?.warning(
         'YtStreamResolver',
-        'youtube_explode_dart manifest failed for $videoId: $error',
+        'youtube_explode_dart manifest failed for $videoId: $error '
+            '(topFrame=${_compactStackFrame(stack)})',
         error: error,
-        stackTrace: stack,
       );
       manifestError = error;
       manifestStack = stack;
@@ -282,9 +282,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
     } catch (error, stack) {
       _logger?.warning(
         'YtStreamResolver',
-        'Manifest metadata lookup failed for $videoId: $error',
+        'Manifest metadata lookup failed for $videoId: $error '
+            '(topFrame=${_compactStackFrame(stack)})',
         error: error,
-        stackTrace: stack,
       );
       return (artist: null, durationMs: null);
     }
@@ -459,11 +459,14 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
         'sw.js_data parsed without visitorData value.',
       );
     } catch (error, stack) {
+      if (YtStreamResolver.isOfflineOrDnsError(error)) {
+        rethrow;
+      }
       _logger?.warning(
         'YtStreamResolver',
-        'Failed to fetch visitorData from sw.js_data: $error',
+        'Failed to fetch visitorData from sw.js_data: $error '
+            '(topFrame=${_compactStackFrame(stack)})',
         error: error,
-        stackTrace: stack,
       );
     }
 
@@ -844,13 +847,22 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       );
       return const <YtAudioCandidate>[];
     } catch (error, stack) {
+      if (YtStreamResolver.isOfflineOrDnsError(error)) {
+        _logger?.warning(
+          'YtStreamResolver',
+          'Direct InnerTube offline/DNS failure for $videoId '
+              'client=$baseClientName clientId=${baseClientId ?? "<omitted>"} '
+              'elapsedMs=${stopwatch.elapsedMilliseconds}: $error',
+        );
+        rethrow;
+      }
       _logger?.warning(
         'YtStreamResolver',
         'Direct InnerTube extraction failed for $videoId '
             'client=$baseClientName clientId=${baseClientId ?? "<omitted>"} '
-            'elapsedMs=${stopwatch.elapsedMilliseconds}: $error',
+            'elapsedMs=${stopwatch.elapsedMilliseconds}: $error '
+            '(topFrame=${_compactStackFrame(stack)})',
         error: error,
-        stackTrace: stack,
       );
       return const <YtAudioCandidate>[];
     }
@@ -898,9 +910,9 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
       _logger?.warning(
         'YtStreamResolver',
         'Range probe failed after ${stopwatch.elapsedMilliseconds}ms for '
-            '${AppLogger.sanitizeUrlForLog(probeTarget.uri)}: $error',
+            '${AppLogger.sanitizeUrlForLog(probeTarget.uri)}: $error '
+            '(topFrame=${_compactStackFrame(stack)})',
         error: error,
-        stackTrace: stack,
       );
       return const <YtAudioCandidate>[];
     }
@@ -1183,6 +1195,9 @@ final class YtStreamResolver {
   /// Set [forceRefresh] to bypass any cached stream URL (e.g., after HTTP 403).
   /// Set [preserveCodec] with [preferredMimeType] and/or [preferredCodec] for
   /// safe mid-stream refreshes so incompatible containers are never spliced.
+  /// Set [excludeFailedClients] to avoid returning clients previously recorded
+  /// as failed for [videoId]. Pass [isCancelled] to abort fallback loops
+  /// immediately once the caller cancels or times out.
   Future<Result<YtmPlayableStream>> resolvePlayableStream(
     String videoId, {
     required AudioQualityPreference quality,
@@ -1190,12 +1205,17 @@ final class YtStreamResolver {
     String? preferredMimeType,
     AudioCodec? preferredCodec,
     bool preserveCodec = false,
+    bool excludeFailedClients = false,
+    bool Function()? isCancelled,
   }) async {
     final trimmedId = videoId.trim();
     if (trimmedId.isEmpty) {
       return const Result.failure(
         ValidationFailure('Missing stream track identifier.'),
       );
+    }
+    if (isCancelled?.call() == true) {
+      return _cancelledFailure(trimmedId);
     }
 
     final normalizedPreferredMime = _normalizeMimeType(preferredMimeType);
@@ -1209,6 +1229,7 @@ final class YtStreamResolver {
         ? '${trimmedId}_${quality.name}_preserve_'
               '${normalizedPreferredMime ?? effectivePreferredCodec!.name}'
         : '${trimmedId}_${quality.name}';
+    final failedClients = _failedClientsByVideo[trimmedId] ?? const <String>{};
     if (forceRefresh) {
       _streamCache.remove(cacheKey);
     } else {
@@ -1219,6 +1240,8 @@ final class YtStreamResolver {
             nowMs,
             safetyMargin: AppConstants.streamUrlSafetyMargin,
           ) &&
+          (!excludeFailedClients ||
+              !failedClients.contains(cached.clientName)) &&
           (!enforceFormat ||
               _matchesPreservedFormat(
                 mimeType: cached.mimeType,
@@ -1230,7 +1253,8 @@ final class YtStreamResolver {
       }
     }
 
-    final existing = _inFlight[cacheKey];
+    final inFlightKey = excludeFailedClients ? '${cacheKey}_excl' : cacheKey;
+    final existing = _inFlight[inFlightKey];
     if (existing != null) {
       return existing;
     }
@@ -1243,15 +1267,25 @@ final class YtStreamResolver {
       enforceFormat: enforceFormat,
       preferredMime: normalizedPreferredMime,
       preferredCodec: effectivePreferredCodec,
+      excludeFailedClients: excludeFailedClients,
+      isCancelled: isCancelled,
     );
-    _inFlight[cacheKey] = future;
+    _inFlight[inFlightKey] = future;
     try {
       return await future;
     } finally {
-      if (identical(_inFlight[cacheKey], future)) {
-        _inFlight.remove(cacheKey);
+      if (identical(_inFlight[inFlightKey], future)) {
+        _inFlight.remove(inFlightKey);
       }
     }
+  }
+
+  Result<YtmPlayableStream> _cancelledFailure(String videoId) {
+    _logger.debug(
+      'YtStreamResolver',
+      'Aborting stream resolution for $videoId because caller cancelled.',
+    );
+    return const Result.failure(NetworkFailure('Stream resolution cancelled.'));
   }
 
   /// Invalidates cached stream URLs for [videoId] across all quality tiers.
@@ -1271,6 +1305,8 @@ final class YtStreamResolver {
     required bool enforceFormat,
     required String? preferredMime,
     required AudioCodec? preferredCodec,
+    required bool excludeFailedClients,
+    bool Function()? isCancelled,
   }) async {
     AppFailure? lastFailure;
     final failedClients = _failedClientsByVideo[trimmedId] ?? const <String>{};
@@ -1287,12 +1323,17 @@ final class YtStreamResolver {
       'Resolving videoId=$trimmedId quality=${quality.name} '
           'preferBridge=$preferBridge '
           'preserveCodec=$enforceFormat '
+          'excludeFailedClients=$excludeFailedClients '
           'preferredMime=${preferredMime ?? "<none>"} '
           'preferredCodec=${preferredCodec?.name ?? "<none>"} '
           'failedInnerTubeCount=$failedInnerTubeCount '
           'failedClients=${failedClients.toList()} '
           'failedCodecs=${failedCodecs.map((AudioCodec c) => c.name).toList()}',
     );
+
+    if (isCancelled?.call() == true) {
+      return _cancelledFailure(trimmedId);
+    }
 
     // On mid-stream 403 / reconnect after multiple InnerTube failures, try
     // WebView BotGuard session capture ahead of remaining clients.
@@ -1305,6 +1346,9 @@ final class YtStreamResolver {
             '$failedInnerTubeCount failed InnerTube clients=$failedClients',
       );
       final bridgeStream = await _tryResolveViaBridge(trimmedId);
+      if (isCancelled?.call() == true) {
+        return _cancelledFailure(trimmedId);
+      }
       if (bridgeStream != null) {
         if (!enforceFormat ||
             _matchesPreservedFormat(
@@ -1338,11 +1382,15 @@ final class YtStreamResolver {
     final orderedProfiles = <YtClientProfile>[
       for (final profile in _profiles)
         if (!failedClients.contains(profile.name)) profile,
-      for (final profile in _profiles)
-        if (failedClients.contains(profile.name)) profile,
+      if (!excludeFailedClients)
+        for (final profile in _profiles)
+          if (failedClients.contains(profile.name)) profile,
     ];
 
     for (final profile in orderedProfiles) {
+      if (isCancelled?.call() == true) {
+        return _cancelledFailure(trimmedId);
+      }
       final requireWatchPage =
           profile.name == 'tv' ||
           profile.name == 'tvDowngraded' ||
@@ -1361,8 +1409,13 @@ final class YtStreamResolver {
         enforceFormat: enforceFormat,
         preferredMime: preferredMime,
         preferredCodec: preferredCodec,
+        isCancelled: isCancelled,
       );
       attemptStopwatch.stop();
+
+      if (isCancelled?.call() == true) {
+        return _cancelledFailure(trimmedId);
+      }
 
       switch (attemptResult) {
         case Success<YtmPlayableStream>(:final value):
@@ -1390,6 +1443,14 @@ final class YtStreamResolver {
           return Result.success(value);
         case FailureResult<YtmPlayableStream>(:final failure):
           lastFailure = failure;
+          if (failure is NetworkFailure && failure.isOffline) {
+            _logger.warning(
+              'YtStreamResolver',
+              'Offline/DNS failure on client=${profile.name} for $trimmedId; '
+                  'fast-failing without cycling remaining clients or WebView bridge.',
+            );
+            return Result.failure(failure);
+          }
           _logger.warning(
             'YtStreamResolver',
             'Client ${profile.name} failed for $trimmedId '
@@ -1400,34 +1461,43 @@ final class YtStreamResolver {
       }
     }
 
-    final fallbackBridge = await _tryResolveViaBridge(trimmedId);
-    if (fallbackBridge != null) {
-      if (!enforceFormat ||
-          _matchesPreservedFormat(
-            mimeType: fallbackBridge.mimeType,
-            codec: fallbackBridge.codec,
-            preferredMime: preferredMime,
-            preferredCodec: preferredCodec,
-          )) {
-        _streamCache[cacheKey] = fallbackBridge;
-        _logger.info(
-          'YtStreamResolver',
-          'Resolved $trimmedId via fallback webViewEmbed '
-              'codec=${fallbackBridge.codec.name} '
-              'mime=${fallbackBridge.mimeType ?? "<none>"} '
-              'clen=${fallbackBridge.contentLength ?? 0} '
-              'url=${AppLogger.sanitizeUrlForLog(fallbackBridge.uri)}',
-        );
-        return Result.success(fallbackBridge);
+    if (isCancelled?.call() == true) {
+      return _cancelledFailure(trimmedId);
+    }
+
+    if (!excludeFailedClients || !failedClients.contains('webViewEmbed')) {
+      final fallbackBridge = await _tryResolveViaBridge(trimmedId);
+      if (isCancelled?.call() == true) {
+        return _cancelledFailure(trimmedId);
       }
-      _logger.warning(
-        'YtStreamResolver',
-        'Skipping incompatible fallback webViewEmbed for $trimmedId: '
-            'got mime=${fallbackBridge.mimeType ?? "<none>"} '
-            'codec=${fallbackBridge.codec.name}, '
-            'expected mime=${preferredMime ?? "<any>"} '
-            'codec=${preferredCodec?.name ?? "<any>"}',
-      );
+      if (fallbackBridge != null) {
+        if (!enforceFormat ||
+            _matchesPreservedFormat(
+              mimeType: fallbackBridge.mimeType,
+              codec: fallbackBridge.codec,
+              preferredMime: preferredMime,
+              preferredCodec: preferredCodec,
+            )) {
+          _streamCache[cacheKey] = fallbackBridge;
+          _logger.info(
+            'YtStreamResolver',
+            'Resolved $trimmedId via fallback webViewEmbed '
+                'codec=${fallbackBridge.codec.name} '
+                'mime=${fallbackBridge.mimeType ?? "<none>"} '
+                'clen=${fallbackBridge.contentLength ?? 0} '
+                'url=${AppLogger.sanitizeUrlForLog(fallbackBridge.uri)}',
+          );
+          return Result.success(fallbackBridge);
+        }
+        _logger.warning(
+          'YtStreamResolver',
+          'Skipping incompatible fallback webViewEmbed for $trimmedId: '
+              'got mime=${fallbackBridge.mimeType ?? "<none>"} '
+              'codec=${fallbackBridge.codec.name}, '
+              'expected mime=${preferredMime ?? "<any>"} '
+              'codec=${preferredCodec?.name ?? "<any>"}',
+        );
+      }
     }
 
     _logger.warning(
@@ -1495,9 +1565,9 @@ final class YtStreamResolver {
     } catch (error, stack) {
       _logger.warning(
         'YtStreamResolver',
-        'Failed to fetch description for $videoId: $error',
+        'Failed to fetch description for $videoId: $error '
+            '(topFrame=${_compactStackFrame(stack)})',
         error: error,
-        stackTrace: stack,
       );
       return null;
     }
@@ -1525,9 +1595,13 @@ final class YtStreamResolver {
     required bool enforceFormat,
     required String? preferredMime,
     required AudioCodec? preferredCodec,
+    bool Function()? isCancelled,
   }) async {
     final maxAttempts = _retryBackoff.length + 1;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      if (isCancelled?.call() == true) {
+        return _cancelledFailure(videoId);
+      }
       try {
         final candidates = await _client.fetchAudioStreams(
           videoId,
@@ -1576,26 +1650,40 @@ final class YtStreamResolver {
           ),
         );
       } catch (error, stack) {
-        final mapped = mapExtractionError(error);
+        final isOffline = isOfflineOrDnsError(error);
+        final mapped = isOffline
+            ? NetworkFailure(
+                'Network is unreachable while resolving audio stream.',
+                isOffline: true,
+                cause: error,
+              )
+            : mapExtractionError(error);
         final isTransient =
-            mapped is NetworkFailure ||
-            error is TransientFailureException ||
-            error is RequestLimitExceededException;
+            !isOffline &&
+            (mapped is NetworkFailure ||
+                error is TransientFailureException ||
+                error is RequestLimitExceededException);
 
         final reasonText = mapped is StreamUnavailableFailure
             ? ' reason=${mapped.reason.name}'
             : '';
+        final isFinalNonOfflineFailure =
+            !isOffline && (!isTransient || attempt >= _retryBackoff.length);
         _logger.warning(
           'YtStreamResolver',
           'Attempt ${attempt + 1}/$maxAttempts failed for $videoId '
               'client=${profile.name} mapped=${mapped.runtimeType}$reasonText '
-              'transient=$isTransient: $error',
+              'transient=$isTransient offline=$isOffline: $error'
+              '${isFinalNonOfflineFailure ? '' : ' (topFrame=${_compactStackFrame(stack)})'}',
           error: error,
-          stackTrace: stack,
+          stackTrace: isFinalNonOfflineFailure ? stack : null,
         );
 
         if (!isTransient || attempt >= _retryBackoff.length) {
           return Result.failure(mapped);
+        }
+        if (isCancelled?.call() == true) {
+          return _cancelledFailure(videoId);
         }
         final delay = _retryBackoff[attempt];
         _logger.debug(
@@ -1706,9 +1794,35 @@ final class YtStreamResolver {
     return seconds * 1000;
   }
 
+  /// Returns `true` when [error] represents a DNS resolution failure or
+  /// unreachable network (`errno = 7`, `errno = 101`, `Failed host lookup`,
+  /// or `Network is unreachable`).
+  static bool isOfflineOrDnsError(Object error) {
+    if (error is SocketException) {
+      final code = error.osError?.errorCode;
+      if (code == 7 || code == 101) {
+        return true;
+      }
+    }
+    final text = error.toString().toLowerCase();
+    return text.contains('failed host lookup') ||
+        text.contains('network is unreachable') ||
+        text.contains('no address associated with hostname') ||
+        text.contains('errno = 7') ||
+        text.contains('errno = 101');
+  }
+
   /// Maps raw extraction, HTTP, and parser exceptions into Orbitune's sealed
   /// [AppFailure] hierarchy.
   static AppFailure mapExtractionError(Object error) {
+    if (isOfflineOrDnsError(error)) {
+      return NetworkFailure(
+        'Network is unreachable while resolving audio stream.',
+        isOffline: true,
+        cause: error,
+      );
+    }
+
     final text = error.toString().toLowerCase();
 
     if (error is SocketException ||
@@ -1788,4 +1902,15 @@ final class YtStreamResolver {
       cause: error,
     );
   }
+}
+
+String _compactStackFrame(StackTrace stack) {
+  final text = stack.toString();
+  for (final rawLine in text.split('\n')) {
+    final line = rawLine.trim();
+    if (line.isNotEmpty) {
+      return line;
+    }
+  }
+  return '<empty>';
 }

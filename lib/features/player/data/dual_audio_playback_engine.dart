@@ -44,6 +44,7 @@ final class DualAudioPlaybackEngine {
     Duration Function(int attempt)? retryDelayBuilder,
     Duration Function(int seconds)? crossfadeDurationBuilder,
     this._crossfadeTickInterval = const Duration(milliseconds: 50),
+    this._streamResolutionTimeout = AppConstants.streamResolutionTimeout,
     this.onTrackPlayRecorded,
     this.onTrackPlayQualified,
     this.onTrackMetadataBackfilled,
@@ -69,6 +70,7 @@ final class DualAudioPlaybackEngine {
   final Duration Function(int attempt) _retryDelayBuilder;
   final Duration Function(int seconds) _crossfadeDurationBuilder;
   final Duration _crossfadeTickInterval;
+  final Duration _streamResolutionTimeout;
 
   /// Optional callback invoked when a track starts/completes for history logs.
   final TrackPlayRecordedCallback? onTrackPlayRecorded;
@@ -753,6 +755,8 @@ final class DualAudioPlaybackEngine {
     Track track, {
     bool forceRefresh = false,
   }) async {
+    var timedOut = false;
+    final generation = _loadGeneration;
     try {
       return await _streamResolver
           .resolve(
@@ -760,9 +764,12 @@ final class DualAudioPlaybackEngine {
             quality: _audioQuality,
             networkMode: _networkMode,
             forceRefresh: forceRefresh,
+            isCancelled: () =>
+                timedOut || _isDisposed || generation != _loadGeneration,
           )
-          .timeout(AppConstants.streamResolutionTimeout);
+          .timeout(_streamResolutionTimeout);
     } on TimeoutException catch (error, stack) {
+      timedOut = true;
       _logger.warning(
         'AudioEngine',
         'Stream resolution timed out for ${track.id} '
@@ -2615,7 +2622,9 @@ final class DualAudioPlaybackEngine {
       _milestoneTrackId = track.id;
       _loggedMilestonesSec.clear();
     }
-    if (pos.inMilliseconds <= 1000 && _loggedMilestonesSec.length > 1) {
+    if (!_isReconnecting &&
+        pos.inMilliseconds <= 1000 &&
+        _loggedMilestonesSec.length > 1) {
       _loggedMilestonesSec.clear();
     }
     for (final sec in const <int>[0, 30, 60]) {

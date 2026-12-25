@@ -507,7 +507,11 @@ final class SessionLogWriter {
 
     final nativeLines = await _exporter.drainNativeLogs();
     if (nativeLines.isNotEmpty) {
-      final nativeSection = AppLogger.formatNativeLogsSection(nativeLines);
+      final nativeSection = AppLogger.formatNativeLogsSection(
+        nativeLines,
+        includeHeader: false,
+        linePrefix: '[NATIVE] ',
+      );
       if (nativeSection.isNotEmpty) {
         await _enqueueWrite(() => _appendTextWithCap(nativeSection));
       }

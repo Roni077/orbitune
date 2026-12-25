@@ -88,7 +88,8 @@ final class DatabaseHelper {
           version: _schemaVersion,
           onConfigure: _onConfigure,
           onCreate: _onCreate,
-          onUpgrade: _onUpgrade,
+          onUpgrade: (Database db, int oldVersion, int newVersion) =>
+              _onUpgrade(db, oldVersion, newVersion),
         ),
       );
       _database = opened;
@@ -299,15 +300,22 @@ final class DatabaseHelper {
     await batch.commit(noResult: true);
 
     if (version > 1) {
-      await _onUpgrade(db, 1, version);
+      await _onUpgrade(db, 1, version, logUpgrade: false);
     }
   }
 
-  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    _logger.info(
-      'Database',
-      'Upgrading Orbitune schema from v$oldVersion to v$newVersion',
-    );
+  Future<void> _onUpgrade(
+    Database db,
+    int oldVersion,
+    int newVersion, {
+    bool logUpgrade = true,
+  }) async {
+    if (logUpgrade) {
+      _logger.info(
+        'Database',
+        'Upgrading Orbitune schema from v$oldVersion to v$newVersion',
+      );
+    }
     for (var target = oldVersion + 1; target <= newVersion; target++) {
       final step = _migrations[target];
       if (step != null) {

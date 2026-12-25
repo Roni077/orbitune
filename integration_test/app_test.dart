@@ -275,6 +275,8 @@ class _IntOfflineYtmRepo implements YouTubeMusicRepository {
     String? preferredMimeType,
     AudioCodec? preferredCodec,
     bool preserveCodec = false,
+    bool excludeFailedClients = false,
+    bool Function()? isCancelled,
   }) async {
     if (simulateRegionBlockOnResolve) {
       return const Result.failure(

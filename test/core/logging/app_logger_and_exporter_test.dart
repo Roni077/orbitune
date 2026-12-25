@@ -82,9 +82,32 @@ void main() {
       'sanitizeUrlForLog drops trailing question mark when all params stripped',
       () {
         final uri = Uri.parse(
-          'https://example.com/stream?sig=abc&pot=xyz&ip=1.2.3.4',
+          'https://example.com/stream?sig=abc&pot=xyz&ip=1.2.3.4&key=AIzaSecret',
         );
         expect(AppLogger.sanitizeUrlForLog(uri), 'https://example.com/stream');
+      },
+    );
+
+    test(
+      'sanitizeUrlForLog and sanitizeMessageUrls redact key query param case-insensitively',
+      () {
+        final uri = Uri.parse(
+          'https://music.youtube.com/youtubei/v1/browse?alt=json&key=AIzaSySecret123&KEY=AIzaUpper456',
+        );
+        final sanitized = AppLogger.sanitizeUrlForLog(uri);
+        final parsed = Uri.parse(sanitized);
+
+        expect(parsed.queryParameters['alt'], 'json');
+        expect(parsed.queryParameters.containsKey('key'), isFalse);
+        expect(parsed.queryParameters.containsKey('KEY'), isFalse);
+        expect(sanitized, isNot(contains('AIzaSySecret123')));
+        expect(sanitized, isNot(contains('AIzaUpper456')));
+
+        const raw =
+            'POST failed uri=https://www.youtube.com/youtubei/v1/player?key=AIzaSyB-secret&prettyPrint=false';
+        final safe = AppLogger.sanitizeMessageUrls(raw);
+        expect(safe, contains('prettyPrint=false'));
+        expect(safe, isNot(contains('AIzaSyB-secret')));
       },
     );
 
@@ -496,6 +519,35 @@ void main() {
       expect(exported, contains('itag=251'));
       expect(exported, isNot(contains('secretPot')));
     });
+
+    test(
+      'formatNativeLogsSection supports incremental prefixed output without repeated headers',
+      () {
+        final section = AppLogger.formatNativeLogsSection(
+          const <String>[
+            '[2026][WARNING][YtSession] req=https://www.youtube.com/youtubei/v1/player?key=AIzaSecret&prettyPrint=false',
+            '[2026][DEBUG][YtSession] stream=https://rr1.googlevideo.com/videoplayback?itag=140&sig=sigSecret&pot=potSecret',
+          ],
+          includeHeader: false,
+          linePrefix: '[NATIVE] ',
+        );
+
+        expect(section, isNot(contains('--- Native Logs ---')));
+        final lines = section
+            .trim()
+            .split('\n')
+            .where((String line) => line.isNotEmpty)
+            .toList();
+        expect(lines, hasLength(2));
+        expect(lines[0], startsWith('[NATIVE] [2026][WARNING][YtSession]'));
+        expect(lines[0], contains('prettyPrint=false'));
+        expect(lines[0], isNot(contains('AIzaSecret')));
+        expect(lines[1], startsWith('[NATIVE] [2026][DEBUG][YtSession]'));
+        expect(lines[1], contains('itag=140'));
+        expect(lines[1], isNot(contains('sigSecret')));
+        expect(lines[1], isNot(contains('potSecret')));
+      },
+    );
   });
 
   group('SessionLogWriter', () {
@@ -574,6 +626,9 @@ void main() {
         expect(firstContent, isNot(contains('nativeSecret')));
 
         logger.error('Player', 'Second failure');
+        nativeQueue.add(
+          '[2026-12-24T10:00:05.000Z][WARNING][YtSession] failed https://www.youtube.com/youtubei/v1/player?key=AIzaNativeKey&prettyPrint=false',
+        );
         await writer.exportCurrentSession(markFinalized: true);
 
         expect(saveCalls, hasLength(2));
@@ -581,7 +636,15 @@ void main() {
           saveCalls[1]['existingUri'],
           'content://media/external/downloads/101',
         );
-        expect(saveCalls[1]['content'], contains('Second failure'));
+        final secondContent = saveCalls[1]['content'] as String;
+        expect(secondContent, contains('Second failure'));
+        expect(secondContent, isNot(contains('--- Native Logs ---')));
+        expect(
+          '[NATIVE] '.allMatches(secondContent).length,
+          greaterThanOrEqualTo(2),
+        );
+        expect(secondContent, contains('prettyPrint=false'));
+        expect(secondContent, isNot(contains('AIzaNativeKey')));
         expect(writer.currentMetadata?.finalized, isTrue);
       },
     );

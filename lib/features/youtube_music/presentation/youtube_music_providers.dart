@@ -74,6 +74,7 @@ YouTubeStreamResolverDelegate createYouTubeStreamDelegate(
     Track track,
     AudioQualityPreference quality, {
     bool forceRefresh = false,
+    bool Function()? isCancelled,
   }) async {
     final videoId = (track.externalId != null && track.externalId!.isNotEmpty)
         ? track.externalId!
@@ -82,6 +83,7 @@ YouTubeStreamResolverDelegate createYouTubeStreamDelegate(
       videoId,
       quality: quality,
       forceRefresh: forceRefresh,
+      isCancelled: isCancelled,
     );
     return res.fold(
       onSuccess: (YtmPlayableStream stream) => Result.success(
@@ -111,6 +113,7 @@ YouTubeStreamResolverDelegate createYouTubeStreamDelegate(
               preferredMimeType: stream.mimeType,
               preferredCodec: stream.codec,
               preserveCodec: true,
+              excludeFailedClients: true,
             );
             return refreshed.fold(
               onSuccess: (YtmPlayableStream next) => ResolvedTrackSource(

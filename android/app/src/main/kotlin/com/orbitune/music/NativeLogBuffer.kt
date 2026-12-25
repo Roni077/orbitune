@@ -20,6 +20,7 @@ object NativeLogBuffer {
         "pot",
         "n",
         "ip",
+        "key",
     )
     private val URL_PATTERN = Regex("""https?://[^\s<>"]+""")
     private val TRAILING_PUNCTUATION_PATTERN = Regex("""[.,;)\]]+$""")

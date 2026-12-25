@@ -1,5 +1,6 @@
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dart_ytmusic_api/types.dart';
+import 'package:dart_ytmusic_api/yt_music.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:orbitune/core/constants/app_constants.dart';
@@ -18,6 +19,8 @@ class MockYtMusicClientAdapter extends Mock implements YtMusicClientAdapter {}
 
 class MockYtStreamManifestClient extends Mock
     implements YtStreamManifestClient {}
+
+class MockYTMusic extends Mock implements YTMusic {}
 
 void main() {
   setUpAll(() {
@@ -43,6 +46,59 @@ void main() {
       expect(cache.read('fresh'), isNotNull);
       expect(cache.read('short_lived', allowStale: true), isNull);
     });
+  });
+
+  group('DartYtMusicClientAdapter', () {
+    late MockYTMusic ytMusic;
+    late DartYtMusicClientAdapter adapter;
+
+    setUp(() {
+      ytMusic = MockYTMusic();
+      when(() => ytMusic.hasInitialized).thenReturn(true);
+      when(() => ytMusic.getPlaylist(any())).thenAnswer(
+        (Invocation invocation) async => PlaylistFull(
+          type: 'PLAYLIST',
+          playlistId: invocation.positionalArguments.first as String,
+          name: 'Test Playlist',
+          artist: ArtistBasic(name: 'Test Author'),
+          videoCount: 0,
+          thumbnails: const <ThumbnailFull>[],
+        ),
+      );
+      when(
+        () => ytMusic.getPlaylistVideos(any()),
+      ).thenAnswer((_) async => const <VideoDetailed>[]);
+      adapter = DartYtMusicClientAdapter(ytMusic: ytMusic);
+    });
+
+    test(
+      'normalizes playlist IDs with VL prefix for getPlaylist and getPlaylistVideos',
+      () async {
+        final cases = <String, String>{
+          'OLAK5uy_abc': 'VLOLAK5uy_abc',
+          'RDCLAK5uy_xyz': 'VLRDCLAK5uy_xyz',
+          'RDAMPL123': 'VLRDAMPL123',
+          'UU456': 'VLUU456',
+          'LL': 'VLLL',
+          'LM': 'VLLM',
+          'SE': 'VLSE',
+          'PL789': 'VLPL789',
+          '  OLAK5uy_pad  ': 'VLOLAK5uy_pad',
+          'VLPL123': 'VLPL123',
+          'VLOLAK5uy_abc': 'VLOLAK5uy_abc',
+          '': '',
+          '   ': '',
+        };
+
+        for (final entry in cases.entries) {
+          await adapter.getPlaylist(entry.key);
+          await adapter.getPlaylistVideos(entry.key);
+
+          verify(() => ytMusic.getPlaylist(entry.value)).called(1);
+          verify(() => ytMusic.getPlaylistVideos(entry.value)).called(1);
+        }
+      },
+    );
   });
 
   group('YouTubeMusicRepositoryImpl', () {
@@ -680,6 +736,144 @@ void main() {
               .subtitle,
           'Shreya Ghoshal',
         );
+      },
+    );
+
+    test(
+      'deduplicates missing-artist warnings per (source, id) across rebuilds',
+      () async {
+        final repo = createRepo();
+        when(() => ytmClient.getHomeSections()).thenAnswer(
+          (_) async => <HomeSection>[
+            HomeSection(
+              title: 'Quick Picks',
+              contents: <dynamic>[
+                SongDetailed(
+                  type: 'SONG',
+                  videoId: 'dup_song_1',
+                  name: 'Song One',
+                  artist: ArtistBasic(name: '6:11'),
+                  duration: 371,
+                  thumbnails: const <ThumbnailFull>[],
+                ),
+                VideoDetailed(
+                  type: 'VIDEO',
+                  videoId: 'dup_vid_1',
+                  name: 'Video One',
+                  artist: ArtistBasic(name: 'Video'),
+                  duration: 210,
+                  thumbnails: const <ThumbnailFull>[],
+                ),
+              ],
+            ),
+          ],
+        );
+
+        await repo.getHomeSections(forceRefresh: true);
+        await repo.getHomeSections(forceRefresh: true);
+
+        final songWarnings = logger.entries
+            .where(
+              (LogEntry e) =>
+                  e.level == LogLevel.warning &&
+                  e.message.contains('in _mapSongDetailed for id=dup_song_1'),
+            )
+            .length;
+        final videoWarnings = logger.entries
+            .where(
+              (LogEntry e) =>
+                  e.level == LogLevel.warning &&
+                  e.message.contains('in _mapVideoDetailed for id=dup_vid_1'),
+            )
+            .length;
+        expect(songWarnings, 1);
+        expect(videoWarnings, 1);
+
+        // Same videoId from a different source still logs once.
+        when(() => ytmClient.getSong('dup_song_1')).thenAnswer(
+          (_) async => SongFull(
+            type: 'SONG',
+            videoId: 'dup_song_1',
+            name: 'Song One',
+            artist: ArtistBasic(name: ''),
+            duration: 371,
+            thumbnails: const <ThumbnailFull>[],
+            formats: const <dynamic>[],
+            adaptiveFormats: const <dynamic>[],
+          ),
+        );
+        when(
+          () => streamClient.fetchVideoDescription('dup_song_1'),
+        ).thenAnswer((_) async => null);
+        when(
+          () => ytmClient.getUpNexts('dup_song_1'),
+        ).thenAnswer((_) async => const <UpNextsDetails>[]);
+
+        await repo.getSong('dup_song_1');
+
+        final getSongWarnings = logger.entries
+            .where(
+              (LogEntry e) =>
+                  e.level == LogLevel.warning &&
+                  e.message.contains('in getSong for id=dup_song_1'),
+            )
+            .length;
+        expect(getSongWarnings, 1);
+      },
+    );
+
+    test(
+      'evicts oldest missing-artist dedupe key once bounded cap is reached',
+      () async {
+        final repo = createRepo();
+        final songs = List<SongDetailed>.generate(
+          257,
+          (int i) => SongDetailed(
+            type: 'SONG',
+            videoId: 'cap_song_$i',
+            name: 'Track $i',
+            artist: ArtistBasic(name: '4:00'),
+            duration: 240,
+            thumbnails: const <ThumbnailFull>[],
+          ),
+        );
+        when(() => ytmClient.getHomeSections()).thenAnswer(
+          (_) async => <HomeSection>[
+            HomeSection(title: 'Quick Picks', contents: songs),
+          ],
+        );
+
+        await repo.getHomeSections(forceRefresh: true);
+
+        // Re-mapping cap_song_0 after 256 newer keys logs again (FIFO eviction).
+        when(() => ytmClient.getHomeSections()).thenAnswer(
+          (_) async => <HomeSection>[
+            HomeSection(
+              title: 'Quick Picks',
+              contents: <dynamic>[songs.first, songs.last],
+            ),
+          ],
+        );
+        await repo.getHomeSections(forceRefresh: true);
+
+        final firstKeyWarnings = logger.entries
+            .where(
+              (LogEntry e) =>
+                  e.level == LogLevel.warning &&
+                  e.message.contains('in _mapSongDetailed for id=cap_song_0 '),
+            )
+            .length;
+        final lastKeyWarnings = logger.entries
+            .where(
+              (LogEntry e) =>
+                  e.level == LogLevel.warning &&
+                  e.message.contains(
+                    'in _mapSongDetailed for id=cap_song_256 ',
+                  ),
+            )
+            .length;
+        expect(firstKeyWarnings, 2);
+        expect(lastKeyWarnings, 1);
       },
     );
   });

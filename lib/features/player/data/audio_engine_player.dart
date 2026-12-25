@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
 import 'package:orbitune/features/player/data/streaming_source_builder.dart';
@@ -233,6 +234,16 @@ final class JustAudioEnginePlayer implements AudioEnginePlayer {
     );
   }
 
+  /// Creates a [JustAudioEnginePlayer] with injected effects for unit tests.
+  @visibleForTesting
+  JustAudioEnginePlayer.forTesting({
+    required AudioPipeline audioPipeline,
+    required AudioPlayer player,
+    AndroidEqualizer? equalizer,
+    AndroidLoudnessEnhancer? loudnessEnhancer,
+    AppLogger? logger,
+  }) : this._(audioPipeline, player, equalizer, loudnessEnhancer, logger);
+
   JustAudioEnginePlayer._(
     this._pipeline,
     this._player,
@@ -258,6 +269,8 @@ final class JustAudioEnginePlayer implements AudioEnginePlayer {
   final AndroidEqualizer? _equalizer;
   final AndroidLoudnessEnhancer? _loudnessEnhancer;
   final AppLogger? _logger;
+  bool _fallbackEqEnabled = false;
+  bool _loudnessEnhancerEnabled = false;
   final StreamController<Object> _errorController =
       StreamController<Object>.broadcast();
   late final StreamSubscription<PlayerException> _errorSub;
@@ -401,8 +414,14 @@ final class JustAudioEnginePlayer implements AudioEnginePlayer {
   }) async {
     final enhancer = _loudnessEnhancer;
     if (enhancer == null) return;
+    if (!enabled && !_loudnessEnhancerEnabled && !enhancer.enabled) {
+      return;
+    }
     try {
-      await enhancer.setEnabled(enabled);
+      if (enabled != _loudnessEnhancerEnabled || enhancer.enabled != enabled) {
+        await enhancer.setEnabled(enabled);
+        _loudnessEnhancerEnabled = enabled;
+      }
       if (enabled) {
         await enhancer.setTargetGain(targetGainDb.clamp(-15.0, 15.0));
       }
@@ -421,8 +440,14 @@ final class JustAudioEnginePlayer implements AudioEnginePlayer {
   }) async {
     final eq = _equalizer;
     if (eq == null) return;
+    if (!enabled && !_fallbackEqEnabled && !eq.enabled) {
+      return;
+    }
     try {
-      await eq.setEnabled(enabled);
+      if (enabled != _fallbackEqEnabled || eq.enabled != enabled) {
+        await eq.setEnabled(enabled);
+        _fallbackEqEnabled = enabled;
+      }
       if (!enabled || bandGainsDb.isEmpty) {
         return;
       }

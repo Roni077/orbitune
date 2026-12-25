@@ -199,7 +199,7 @@ void main() {
           balance: 0.25,
         );
 
-        // API 28+ (DynamicsProcessing supported -> fallback AndroidEqualizer off)
+        // API 28+ (DynamicsProcessing supported -> never wake fallback EQ)
         final appliedDb = await repo.applyAudioEffects(
           audioHandler: handler,
           audioSessionId: 42,
@@ -215,10 +215,25 @@ void main() {
         expect(backend.lastEnabled, isTrue);
         expect(backend.lastBassBoost, 600);
         expect(backend.lastBalance, 0.25);
-        expect(players.first.lastFallbackEqEnabled, isFalse);
+        expect(players.first.fallbackEqCallCount, 0);
+        expect(players.first.lastFallbackEqEnabled, isNull);
         expect(players.first.lastLoudnessEnabled, isTrue);
         expect(players.first.lastLoudnessGainDb, closeTo(-2.5, 0.001));
         expect(appliedDb, closeTo(-2.5, 0.001));
+
+        // API 28+ with EQ disabled also never wakes fallback EQ.
+        await repo.applyAudioEffects(
+          audioHandler: handler,
+          audioSessionId: 42,
+          equalizerEnabled: false,
+          profile: profile,
+          volumeNormalization: false,
+          replayGainEnabled: false,
+          replayGainPreampDb: 0.0,
+          trackReplayGainDb: null,
+        );
+        expect(players.first.fallbackEqCallCount, 0);
+        expect(players.first.lastFallbackEqEnabled, isNull);
 
         // API 24-27 (DynamicsProcessing unsupported -> fallback AndroidEqualizer on)
         backend.capabilities = const AudioEffectsCapabilities(
@@ -235,9 +250,24 @@ void main() {
           trackReplayGainDb: null,
         );
 
+        expect(players.first.fallbackEqCallCount, 1);
         expect(players.first.lastFallbackEqEnabled, isTrue);
         expect(players.first.lastFallbackEqBands.last, closeTo(5.0, 0.001));
         expect(players.first.lastLoudnessEnabled, isFalse);
+
+        // API 24-27 disabling EQ dispatches enabled=false to fallback EQ.
+        await repo.applyAudioEffects(
+          audioHandler: handler,
+          audioSessionId: 42,
+          equalizerEnabled: false,
+          profile: profile,
+          volumeNormalization: false,
+          replayGainEnabled: false,
+          replayGainPreampDb: 0.0,
+          trackReplayGainDb: null,
+        );
+        expect(players.first.fallbackEqCallCount, 2);
+        expect(players.first.lastFallbackEqEnabled, isFalse);
       },
     );
   });

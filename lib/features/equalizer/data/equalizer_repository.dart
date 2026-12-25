@@ -192,16 +192,19 @@ final class EqualizerRepository {
     }
 
     // Use just_audio's AndroidEqualizer only when API < 28 DynamicsProcessing
-    // is unavailable so two EQ instances never fight on the same session.
+    // is unavailable so two EQ instances never fight on the same session and
+    // API 28+ devices never wake the disabled fallback equalizer mid-load.
     final useFallbackEq = equalizerEnabled && !caps.supportsDynamicsProcessing;
-    final effectiveBands = _mergeTrebleIntoBands(
-      profile.bandGainsDb,
-      profile.trebleDb,
-    );
-    await audioHandler.applyFallbackEqualizer(
-      enabled: useFallbackEq,
-      bandGainsDb: effectiveBands,
-    );
+    if (!caps.supportsDynamicsProcessing) {
+      final effectiveBands = _mergeTrebleIntoBands(
+        profile.bandGainsDb,
+        profile.trebleDb,
+      );
+      await audioHandler.applyFallbackEqualizer(
+        enabled: useFallbackEq,
+        bandGainsDb: effectiveBands,
+      );
+    }
 
     final loudness = ReplayGainCalculator.compute(
       trackReplayGainDb: trackReplayGainDb,

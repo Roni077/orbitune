@@ -1183,6 +1183,729 @@ void main() {
         expect(capturedClientNameHeaders.last, isNull);
       },
     );
+
+    test(
+      'StreamClient.getManifest skips empty, relative, and scheme-less URLs',
+      () async {
+        final headUrls = <Uri>[];
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.method == 'HEAD') {
+            headUrls.add(request.url);
+            return http.Response('', 200, request: request);
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 249,
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 50000,
+                      'contentLength': '512000',
+                      'url': '',
+                    },
+                    <String, dynamic>{
+                      'itag': 250,
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 70000,
+                      'contentLength': '768000',
+                      'url': '/videoplayback?itag=250',
+                    },
+                    <String, dynamic>{
+                      'itag': 251,
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 160000,
+                      'contentLength': '2048000',
+                      'url': '//rr1.googlevideo.com/videoplayback?itag=251',
+                    },
+                    <String, dynamic>{
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 128000,
+                      'contentLength': '1024000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=140',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('', 404, request: request);
+        });
+
+        final explode = YoutubeExplode(httpClient: YoutubeHttpClient(mockHttp));
+        addTearDown(explode.close);
+
+        final manifest = await explode.videos.streamsClient.getManifest(
+          'dQw4w9WgXcQ',
+          ytClients: const <YoutubeApiClient>[YoutubeApiClient.visionOs],
+          requireWatchPage: false,
+        );
+
+        expect(manifest.audioOnly.map((AudioOnlyStreamInfo s) => s.tag), [140]);
+        expect(headUrls, hasLength(1));
+        expect(
+          headUrls.single.toString(),
+          'https://rr1.googlevideo.com/videoplayback?itag=140',
+        );
+      },
+    );
+
+    test(
+      'StreamClient.getManifest throws VideoUnavailableException when all URLs lack a valid host',
+      () async {
+        final headUrls = <Uri>[];
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.method == 'HEAD') {
+            headUrls.add(request.url);
+            return http.Response('', 200, request: request);
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 128000,
+                      'contentLength': '1024000',
+                      'url': '',
+                    },
+                    <String, dynamic>{
+                      'itag': 251,
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 160000,
+                      'contentLength': '2048000',
+                      'url': '/relative/only',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('', 404, request: request);
+        });
+
+        final explode = YoutubeExplode(httpClient: YoutubeHttpClient(mockHttp));
+        addTearDown(explode.close);
+
+        await expectLater(
+          explode.videos.streamsClient.getManifest(
+            'dQw4w9WgXcQ',
+            ytClients: const <YoutubeApiClient>[YoutubeApiClient.visionOs],
+            requireWatchPage: false,
+          ),
+          throwsA(isA<VideoUnavailableException>()),
+        );
+        expect(headUrls, isEmpty);
+      },
+    );
+
+    test(
+      'StreamClient.getManifest prefers probing audio-only over video 137 and muxed 18',
+      () async {
+        final headItags = <String?>[];
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.method == 'HEAD') {
+            final itag = request.url.queryParameters['itag'];
+            headItags.add(itag);
+            return http.Response(
+              '',
+              itag == '140' ? 200 : 403,
+              request: request,
+            );
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'formats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 18,
+                      'mimeType': 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+                      'bitrate': 500000,
+                      'width': 640,
+                      'height': 360,
+                      'fps': 30,
+                      'qualityLabel': '360p',
+                      'contentLength': '5000000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=18',
+                    },
+                  ],
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 137,
+                      'mimeType': 'video/mp4; codecs="avc1.640028"',
+                      'bitrate': 2500000,
+                      'width': 1920,
+                      'height': 1080,
+                      'fps': 30,
+                      'qualityLabel': '1080p',
+                      'contentLength': '12000000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=137',
+                    },
+                    <String, dynamic>{
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 128000,
+                      'contentLength': '2048000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=140',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('', 404, request: request);
+        });
+
+        final explode = YoutubeExplode(httpClient: YoutubeHttpClient(mockHttp));
+        addTearDown(explode.close);
+
+        final manifest = await explode.videos.streamsClient.getManifest(
+          'dQw4w9WgXcQ',
+          ytClients: const <YoutubeApiClient>[YoutubeApiClient.visionOs],
+          requireWatchPage: false,
+        );
+
+        expect(headItags, equals(<String?>['140']));
+        expect(manifest.audioOnly.map((AudioOnlyStreamInfo s) => s.tag), [140]);
+      },
+    );
+
+    test(
+      'StreamClient.getManifest falls through on audio 403 and drops the rejected URL',
+      () async {
+        final headItags = <String?>[];
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.method == 'HEAD') {
+            final itag = request.url.queryParameters['itag'];
+            headItags.add(itag);
+            return http.Response(
+              '',
+              itag == '251' ? 403 : 200,
+              request: request,
+            );
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 251,
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 160000,
+                      'contentLength': '2048000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=251',
+                    },
+                    <String, dynamic>{
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 128000,
+                      'contentLength': '1536000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=140',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('', 404, request: request);
+        });
+
+        final explode = YoutubeExplode(httpClient: YoutubeHttpClient(mockHttp));
+        addTearDown(explode.close);
+
+        final manifest = await explode.videos.streamsClient.getManifest(
+          'dQw4w9WgXcQ',
+          ytClients: const <YoutubeApiClient>[YoutubeApiClient.visionOs],
+          requireWatchPage: false,
+        );
+
+        expect(headItags, equals(<String?>['251', '140']));
+        expect(manifest.audioOnly.map((AudioOnlyStreamInfo s) => s.tag), [140]);
+      },
+    );
+
+    test(
+      'StreamClient.getManifest throws YoutubeExplodeException when all probed candidates return 403',
+      () async {
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.method == 'HEAD') {
+            return http.Response('', 403, request: request);
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 251,
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 160000,
+                      'contentLength': '2048000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=251',
+                    },
+                    <String, dynamic>{
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 128000,
+                      'contentLength': '1536000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=140',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('', 404, request: request);
+        });
+
+        final explode = YoutubeExplode(httpClient: YoutubeHttpClient(mockHttp));
+        addTearDown(explode.close);
+
+        await expectLater(
+          explode.videos.streamsClient.getManifest(
+            'dQw4w9WgXcQ',
+            ytClients: const <YoutubeApiClient>[YoutubeApiClient.visionOs],
+            requireWatchPage: false,
+          ),
+          throwsA(
+            isA<YoutubeExplodeException>().having(
+              (YoutubeExplodeException e) => e.message,
+              'message',
+              contains('returned 403'),
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'StreamClient.getManifest preserves video-only manifests when no audio streams exist',
+      () async {
+        final headItags = <String?>[];
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.method == 'HEAD') {
+            headItags.add(request.url.queryParameters['itag']);
+            return http.Response('', 200, request: request);
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 137,
+                      'mimeType': 'video/mp4; codecs="avc1.640028"',
+                      'bitrate': 2500000,
+                      'width': 1920,
+                      'height': 1080,
+                      'fps': 30,
+                      'qualityLabel': '1080p',
+                      'contentLength': '12000000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=137',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('', 404, request: request);
+        });
+
+        final explode = YoutubeExplode(httpClient: YoutubeHttpClient(mockHttp));
+        addTearDown(explode.close);
+
+        final manifest = await explode.videos.streamsClient.getManifest(
+          'dQw4w9WgXcQ',
+          ytClients: const <YoutubeApiClient>[YoutubeApiClient.visionOs],
+          requireWatchPage: false,
+        );
+
+        expect(headItags, equals(<String?>['137']));
+        expect(manifest.videoOnly.map((VideoOnlyStreamInfo s) => s.tag), [137]);
+      },
+    );
+
+    test(
+      'StreamClient.getManifest caps distinct-tag HEAD probes at 6 per retry attempt',
+      () async {
+        final failingTags = <int>[139, 140, 141, 249, 250, 251, 256, 258];
+        var headCalls = 0;
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.method == 'HEAD') {
+            headCalls++;
+            return http.Response('', 403, request: request);
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': failingTags
+                      .map(
+                        (int tag) => <String, dynamic>{
+                          'itag': tag,
+                          'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                          'bitrate': 128000,
+                          'contentLength': '1024000',
+                          'url':
+                              'https://rr1.googlevideo.com/videoplayback?itag=$tag',
+                        },
+                      )
+                      .toList(),
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('', 404, request: request);
+        });
+
+        final explode = YoutubeExplode(httpClient: YoutubeHttpClient(mockHttp));
+        addTearDown(explode.close);
+
+        await expectLater(
+          explode.videos.streamsClient.getManifest(
+            'dQw4w9WgXcQ',
+            ytClients: const <YoutubeApiClient>[YoutubeApiClient.visionOs],
+            requireWatchPage: false,
+          ),
+          throwsA(isA<YoutubeExplodeException>()),
+        );
+        // retry() runs 5 attempts when YoutubeExplodeException is thrown: 6 * 5 = 30.
+        expect(headCalls, 30);
+      },
+    );
+  });
+
+  group('Phase 3 (BUG-03 / BUG-05) — Refresh Loop, Cancel & Offline Fast-Fail', () {
+    test(
+      'excludeFailedClients never re-returns failed visionOs or failed webViewEmbed',
+      () async {
+        final logger = AppLogger(debugPrinter: (_) {});
+        final streamClient = _MockYtStreamManifestClient();
+        final bridge = _CountingSessionBridge(
+          YouTubeWebViewStream(
+            uri: Uri.parse('https://audio.example.com/bridge.webm'),
+            codec: AudioCodec.ogg,
+            mimeType: 'audio/webm',
+          ),
+        );
+        final attemptedClients = <String>[];
+
+        when(
+          () => streamClient.fetchAudioStreams(
+            'vid_excl',
+            client: any(named: 'client'),
+            requireWatchPage: any(named: 'requireWatchPage'),
+          ),
+        ).thenAnswer((Invocation invocation) async {
+          final client = invocation.namedArguments[#client] as YoutubeApiClient;
+          final name =
+              client.payload['context']?['client']?['clientName']?.toString() ??
+              'unknown';
+          attemptedClients.add(name);
+          if (name == 'VISIONOS') {
+            return <YtAudioCandidate>[
+              YtAudioCandidate(
+                uri: Uri.parse('https://audio.example.com/vision.webm'),
+                codec: AudioCodec.ogg,
+                bitrateKbps: 160,
+                mimeType: 'audio/webm',
+              ),
+            ];
+          }
+          throw YoutubeExplodeException('HTTP 403');
+        });
+
+        final resolver = YtStreamResolver(
+          client: streamClient,
+          logger: logger,
+          sessionBridge: bridge,
+          delay: (_) async {},
+        );
+
+        resolver.reportFailure('vid_excl', clientName: 'visionOs');
+        resolver.reportFailure('vid_excl', clientName: 'webViewEmbed');
+
+        final res = await resolver.resolvePlayableStream(
+          'vid_excl',
+          quality: AudioQualityPreference.high,
+          forceRefresh: true,
+          preserveCodec: true,
+          preferredMimeType: 'audio/webm',
+          preferredCodec: AudioCodec.ogg,
+          excludeFailedClients: true,
+        );
+
+        expect(res.isFailure, isTrue);
+        expect(attemptedClients, isNot(contains('VISIONOS')));
+        expect(bridge.resolveCalls, 0);
+      },
+    );
+
+    test(
+      'isCancelled aborts remaining client fallbacks and skips WebView bridge immediately',
+      () async {
+        final logger = AppLogger(debugPrinter: (_) {});
+        final streamClient = _MockYtStreamManifestClient();
+        final bridge = _CountingSessionBridge(
+          YouTubeWebViewStream(
+            uri: Uri.parse('https://audio.example.com/bridge.webm'),
+            codec: AudioCodec.ogg,
+            mimeType: 'audio/webm',
+          ),
+        );
+        var cancelled = false;
+        var clientCalls = 0;
+
+        when(
+          () => streamClient.fetchAudioStreams(
+            'vid_cancel',
+            client: any(named: 'client'),
+            requireWatchPage: any(named: 'requireWatchPage'),
+          ),
+        ).thenAnswer((_) async {
+          clientCalls++;
+          cancelled = true;
+          throw YoutubeExplodeException('HTTP 403');
+        });
+
+        final resolver = YtStreamResolver(
+          client: streamClient,
+          logger: logger,
+          sessionBridge: bridge,
+          delay: (_) async {},
+        );
+
+        final res = await resolver.resolvePlayableStream(
+          'vid_cancel',
+          quality: AudioQualityPreference.high,
+          isCancelled: () => cancelled,
+        );
+
+        expect(res.isFailure, isTrue);
+        expect(res.failureOrNull, isA<NetworkFailure>());
+        expect(clientCalls, 1);
+        expect(bridge.resolveCalls, 0);
+      },
+    );
+
+    test(
+      'offline DNS error fast-fails on first client without retries, getManifest fallback, or WebView',
+      () async {
+        final logger = AppLogger(debugPrinter: (_) {});
+        final bridge = _CountingSessionBridge(
+          YouTubeWebViewStream(
+            uri: Uri.parse('https://audio.example.com/bridge.webm'),
+            codec: AudioCodec.ogg,
+            mimeType: 'audio/webm',
+          ),
+        );
+        var httpCalls = 0;
+
+        final mockHttp = MockClient((http.Request request) async {
+          httpCalls++;
+          throw http.ClientException(
+            'Failed host lookup: \'www.youtube.com\' '
+            '(OS Error: No address associated with hostname, errno = 7)',
+            request.url,
+          );
+        });
+
+        final client = YoutubeExplodeStreamClient(
+          httpClient: OrbituneYoutubeHttpClient(httpClient: mockHttp),
+          sessionBridge: bridge,
+          logger: logger,
+        );
+        final resolver = YtStreamResolver(
+          client: client,
+          logger: logger,
+          sessionBridge: bridge,
+          delay: (_) async {},
+        );
+
+        final res = await resolver.resolvePlayableStream(
+          'dQw4w9WgXcQ',
+          quality: AudioQualityPreference.high,
+        );
+
+        expect(res.isFailure, isTrue);
+        final failure = res.failureOrNull!;
+        expect(failure, isA<NetworkFailure>());
+        expect((failure as NetworkFailure).isOffline, isTrue);
+        expect(httpCalls, 1);
+        expect(bridge.resolveCalls, 0);
+        expect(bridge.sessionContextCalls, 0);
+      },
+    );
+
+    test('isOfflineOrDnsError recognizes SocketException errno 7 and 101', () {
+      expect(
+        YtStreamResolver.isOfflineOrDnsError(
+          const SocketException(
+            'DNS lookup failed',
+            osError: OSError('No address', 7),
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        YtStreamResolver.isOfflineOrDnsError(
+          const SocketException(
+            'Unreachable',
+            osError: OSError('Network is unreachable', 101),
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        YtStreamResolver.isOfflineOrDnsError(
+          const SocketException(
+            'Connection reset',
+            osError: OSError('Connection reset by peer', 104),
+          ),
+        ),
+        isFalse,
+      );
+      final mapped = YtStreamResolver.mapExtractionError(
+        const SocketException(
+          'Unreachable',
+          osError: OSError('Network is unreachable', 101),
+        ),
+      );
+      expect(mapped, isA<NetworkFailure>());
+      expect((mapped as NetworkFailure).isOffline, isTrue);
+    });
+
+    test(
+      'transient retry and offline warnings compact stack traces while final non-offline failures retain stackTrace',
+      () async {
+        final mockStreamClient = _MockYtStreamManifestClient();
+        var transientCalls = 0;
+        final transientLogger = AppLogger(debugPrinter: (_) {});
+        when(
+          () => mockStreamClient.fetchAudioStreams(
+            'retryVid001',
+            client: any(named: 'client'),
+            requireWatchPage: any(named: 'requireWatchPage'),
+          ),
+        ).thenAnswer((_) async {
+          transientCalls++;
+          Error.throwWithStackTrace(
+            TransientFailureException('temporary blip'),
+            StackTrace.fromString(
+              '#0 fakeFrame (resolver_test.dart:42)\n#1 second',
+            ),
+          );
+        });
+
+        final transientResolver = YtStreamResolver(
+          client: mockStreamClient,
+          logger: transientLogger,
+          delay: (_) async {},
+        );
+        await transientResolver.resolvePlayableStream(
+          'retryVid001',
+          quality: AudioQualityPreference.high,
+        );
+
+        final visionOsWarnings = transientLogger.entries
+            .where(
+              (LogEntry e) =>
+                  e.level == LogLevel.warning &&
+                  e.message.startsWith('Attempt ') &&
+                  e.message.contains('client=visionOs'),
+            )
+            .toList();
+        expect(transientCalls, greaterThanOrEqualTo(2));
+        expect(visionOsWarnings.length, greaterThanOrEqualTo(2));
+        // Intermediate transient attempt condenses stackTrace into topFrame.
+        expect(visionOsWarnings.first.stackTrace, isNull);
+        expect(
+          visionOsWarnings.first.message,
+          contains('topFrame=#0 fakeFrame (resolver_test.dart:42)'),
+        );
+        // Final exhausted non-offline attempt keeps full stackTrace.
+        expect(visionOsWarnings.last.stackTrace, isNotNull);
+        expect(visionOsWarnings.last.message, isNot(contains('topFrame=')));
+
+        // Offline DNS errors never emit full stack traces.
+        final offlineLogger = AppLogger(debugPrinter: (_) {});
+        when(
+          () => mockStreamClient.fetchAudioStreams(
+            'offlineVid1',
+            client: any(named: 'client'),
+            requireWatchPage: any(named: 'requireWatchPage'),
+          ),
+        ).thenAnswer((_) async {
+          Error.throwWithStackTrace(
+            const SocketException(
+              'Failed host lookup',
+              osError: OSError('No address', 7),
+            ),
+            StackTrace.fromString('#0 dnsFrame (socket.dart:10)\n#1 caller'),
+          );
+        });
+
+        final offlineResolver = YtStreamResolver(
+          client: mockStreamClient,
+          logger: offlineLogger,
+          delay: (_) async {},
+        );
+        await offlineResolver.resolvePlayableStream(
+          'offlineVid1',
+          quality: AudioQualityPreference.high,
+        );
+
+        final offlineWarnings = offlineLogger.entries
+            .where(
+              (LogEntry e) =>
+                  e.level == LogLevel.warning &&
+                  e.message.startsWith('Attempt '),
+            )
+            .toList();
+        expect(offlineWarnings, hasLength(1));
+        expect(offlineWarnings.single.stackTrace, isNull);
+        expect(
+          offlineWarnings.single.message,
+          contains('topFrame=#0 dnsFrame (socket.dart:10)'),
+        );
+      },
+    );
   });
 }
 

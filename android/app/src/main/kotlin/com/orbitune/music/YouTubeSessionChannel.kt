@@ -2,10 +2,12 @@ package com.orbitune.music
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -15,6 +17,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -164,11 +167,22 @@ class YouTubeSessionChannel(
 
         val capturedPoToken = AtomicReference<String?>(null)
         val capturedUserAgent = AtomicReference(defaultUa)
+        val pageStarted = AtomicBoolean(false)
+        val pageFinished = AtomicBoolean(false)
+        val audioCount = AtomicInteger(0)
+        val nonAudioCount = AtomicInteger(0)
+        val umpCount = AtomicInteger(0)
+        val sabrCount = AtomicInteger(0)
+        val lastMainFrameError = AtomicReference<String?>(null)
 
         val timeoutRunnable = Runnable {
+            val lastError = lastMainFrameError.get() ?: "none"
             logWarn(
                 "resolveEmbedStream timed out after 12000ms for videoId=$videoId " +
-                    "(hasPot=${!capturedPoToken.get().isNullOrBlank()})",
+                    "(hasPot=${!capturedPoToken.get().isNullOrBlank()} " +
+                    "pageStarted=${pageStarted.get()} pageFinished=${pageFinished.get()} " +
+                    "audio=${audioCount.get()} nonAudio=${nonAudioCount.get()} " +
+                    "ump=${umpCount.get()} sabr=${sabrCount.get()} lastError=$lastError)",
             )
             finishNull()
         }
@@ -176,6 +190,53 @@ class YouTubeSessionChannel(
         mainHandler.postDelayed(timeoutRunnable, 12_000L)
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                pageStarted.set(true)
+                logDebug(
+                    "resolveEmbedStream page started videoId=$videoId " +
+                        "url=${sanitizeUrlForLog(url.orEmpty())}",
+                )
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?,
+            ) {
+                super.onReceivedError(view, request, error)
+                val isMain = request?.isForMainFrame == true
+                val code = error?.errorCode ?: -1
+                val desc = error?.description?.toString().orEmpty()
+                val safeUrl = request?.url?.let { sanitizeUrlForLog(it) } ?: "<none>"
+                if (isMain) {
+                    lastMainFrameError.set("net:$code")
+                }
+                logWarn(
+                    "resolveEmbedStream web error videoId=$videoId main=$isMain " +
+                        "code=$code desc=$desc url=$safeUrl",
+                )
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?,
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                val isMain = request?.isForMainFrame == true
+                val status = errorResponse?.statusCode ?: -1
+                val reason = errorResponse?.reasonPhrase.orEmpty()
+                val safeUrl = request?.url?.let { sanitizeUrlForLog(it) } ?: "<none>"
+                if (isMain) {
+                    lastMainFrameError.set("http:$status")
+                }
+                logWarn(
+                    "resolveEmbedStream HTTP error videoId=$videoId main=$isMain " +
+                        "status=$status reason=$reason url=$safeUrl",
+                )
+            }
+
             override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest?,
@@ -200,6 +261,17 @@ class YouTubeSessionChannel(
                     val sabrParam = uri.getQueryParameter("sabr")
                     val hasSabr = sabrParam != null && sabrParam != "0"
                     val clen = uri.getQueryParameter("clen")?.toLongOrNull()
+                    if (hasUmp) {
+                        umpCount.incrementAndGet()
+                    }
+                    if (hasSabr) {
+                        sabrCount.incrementAndGet()
+                    }
+                    if (mime.startsWith("audio/")) {
+                        audioCount.incrementAndGet()
+                    } else {
+                        nonAudioCount.incrementAndGet()
+                    }
                     logDebug(
                         "Intercepted videoplayback videoId=$videoId mime=$mime " +
                             "hasPot=${pot != null} hasUmp=$hasUmp sabr=$hasSabr " +
@@ -255,6 +327,7 @@ class YouTubeSessionChannel(
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                pageFinished.set(true)
                 if (completed.get()) return
                 view?.evaluateJavascript(
                     """
@@ -333,6 +406,38 @@ class YouTubeSessionChannel(
         mainHandler.postDelayed(timeoutRunnable, 8_000L)
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?,
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    val code = error?.errorCode ?: -1
+                    val desc = error?.description?.toString().orEmpty()
+                    val safeUrl = request.url?.let { sanitizeUrlForLog(it) } ?: "<none>"
+                    logWarn(
+                        "getSessionContext web error code=$code desc=$desc url=$safeUrl",
+                    )
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?,
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame == true) {
+                    val status = errorResponse?.statusCode ?: -1
+                    val reason = errorResponse?.reasonPhrase.orEmpty()
+                    val safeUrl = request.url?.let { sanitizeUrlForLog(it) } ?: "<none>"
+                    logWarn(
+                        "getSessionContext HTTP error status=$status reason=$reason url=$safeUrl",
+                    )
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (completed.get()) return
@@ -379,6 +484,12 @@ class YouTubeSessionChannel(
         return builder.build()
     }
 
+    private fun sanitizeUrlForLog(raw: String): String {
+        if (raw.isEmpty()) return "<empty>"
+        val parsed = runCatching { Uri.parse(raw) }.getOrNull() ?: return raw
+        return sanitizeUrlForLog(parsed)
+    }
+
     private fun sanitizeUrlForLog(uri: Uri): String {
         val names = uri.queryParameterNames
         if (names.isEmpty()) {
@@ -405,6 +516,7 @@ class YouTubeSessionChannel(
             "pot",
             "n",
             "ip",
+            "key",
         )
     }
 }

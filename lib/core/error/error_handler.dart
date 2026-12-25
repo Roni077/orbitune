@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:orbitune/core/error/app_failure.dart';
@@ -51,6 +52,14 @@ final class ErrorHandler {
       Object error,
       StackTrace stack,
     ) {
+      if (_isRecoverableAudioProxyTruncation(error)) {
+        logger.warning(
+          'AudioProxy',
+          'Stream proxy response truncated before expected contentLength '
+              '(handled by playback recovery): $error',
+        );
+        return;
+      }
       logger.error(
         'ZoneError',
         'Uncaught zoned application error',
@@ -62,6 +71,15 @@ final class ErrorHandler {
         unawaited(hook());
       }
     });
+  }
+
+  static bool _isRecoverableAudioProxyTruncation(Object error) {
+    if (error is! HttpException) {
+      return false;
+    }
+    final uriPath = error.uri?.path ?? '';
+    return uriPath.startsWith('/id/') &&
+        error.message.contains('Content size below specified contentLength');
   }
 
   /// Translates any caught [error] into a typed [AppFailure] and logs it.

@@ -69,6 +69,7 @@ typedef YouTubeStreamResolverDelegate =
       Track track,
       AudioQualityPreference quality, {
       bool forceRefresh,
+      bool Function()? isCancelled,
     });
 
 /// Resolves a domain [Track] into a concrete playable [ResolvedTrackSource]
@@ -80,6 +81,7 @@ abstract interface class TrackStreamResolver {
     required AudioQualityPreference quality,
     required StreamingNetworkMode networkMode,
     bool forceRefresh = false,
+    bool Function()? isCancelled,
   });
 
   /// Invalidates any cached stream URL for [trackId] so the next resolution
@@ -133,6 +135,7 @@ final class DefaultTrackStreamResolver implements TrackStreamResolver {
     required AudioQualityPreference quality,
     required StreamingNetworkMode networkMode,
     bool forceRefresh = false,
+    bool Function()? isCancelled,
   }) async {
     switch (track.sourceType) {
       case TrackSourceType.local:
@@ -147,6 +150,7 @@ final class DefaultTrackStreamResolver implements TrackStreamResolver {
           quality: quality,
           networkMode: networkMode,
           forceRefresh: forceRefresh,
+          isCancelled: isCancelled,
         );
     }
   }
@@ -248,6 +252,7 @@ final class DefaultTrackStreamResolver implements TrackStreamResolver {
     required AudioQualityPreference quality,
     required StreamingNetworkMode networkMode,
     bool forceRefresh = false,
+    bool Function()? isCancelled,
   }) async {
     final policyCheck = await _connectivityService.checkStreamingAllowed(
       networkMode,
@@ -292,7 +297,12 @@ final class DefaultTrackStreamResolver implements TrackStreamResolver {
           invalidate(track.externalId!);
         }
       }
-      return delegate(track, effectiveQuality, forceRefresh: forceRefresh);
+      return delegate(
+        track,
+        effectiveQuality,
+        forceRefresh: forceRefresh,
+        isCancelled: isCancelled,
+      );
     }
 
     return const Result.failure(

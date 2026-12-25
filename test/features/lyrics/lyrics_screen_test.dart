@@ -93,6 +93,8 @@ class _StubYtmRepo implements YouTubeMusicRepository {
     String? preferredMimeType,
     AudioCodec? preferredCodec,
     bool preserveCodec = false,
+    bool excludeFailedClients = false,
+    bool Function()? isCancelled,
   }) async => const Result.failure(NetworkFailure('Offline', isOffline: true));
 
   @override

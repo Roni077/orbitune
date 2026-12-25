@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:orbitune/core/error/app_failure.dart';
@@ -122,5 +123,68 @@ void main() {
       await hookCalled.future.timeout(const Duration(seconds: 5));
       expect(fatalHookCalls, 1);
     });
+
+    test(
+      'downgrades just_audio /id/ proxy contentLength truncation without firing onFatalError',
+      () async {
+        final logger = AppLogger(debugPrinter: (_) {});
+        var fatalHookCalls = 0;
+        final handler = ErrorHandler(
+          logger,
+          onFatalError: () async {
+            fatalHookCalls++;
+          },
+        );
+
+        await handler.runGuarded(() {
+          scheduleMicrotask(
+            () => throw HttpException(
+              'Content size below specified contentLength.  '
+              '1048576 bytes written but expected 5171242.',
+              uri: Uri(path: '/id/7cf00dde-13c5-4188-a529-9f83b357a1f3'),
+            ),
+          );
+        });
+
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(fatalHookCalls, 0);
+        expect(logger.entries, hasLength(1));
+        expect(logger.entries.single.level, LogLevel.warning);
+        expect(logger.entries.single.tag, 'AudioProxy');
+      },
+    );
+
+    test(
+      'still escalates non-/id/ contentLength HttpException as ZoneError',
+      () async {
+        final hookCalled = Completer<void>();
+        final logger = AppLogger(debugPrinter: (_) {});
+        var fatalHookCalls = 0;
+        final handler = ErrorHandler(
+          logger,
+          onFatalError: () async {
+            fatalHookCalls++;
+            if (!hookCalled.isCompleted) {
+              hookCalled.complete();
+            }
+          },
+        );
+
+        await handler.runGuarded(() {
+          scheduleMicrotask(
+            () => throw HttpException(
+              'Content size below specified contentLength.  '
+              '100 bytes written but expected 500.',
+              uri: Uri.parse('https://example.com/api/backup'),
+            ),
+          );
+        });
+
+        await hookCalled.future.timeout(const Duration(seconds: 5));
+        expect(fatalHookCalls, 1);
+        expect(logger.entries.single.level, LogLevel.error);
+        expect(logger.entries.single.tag, 'ZoneError');
+      },
+    );
   });
 }

@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:mocktail/mocktail.dart';
 import 'package:orbitune/core/database/database_helper.dart';
 import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
@@ -56,8 +57,10 @@ class FakeAudioEnginePlayer implements AudioEnginePlayer {
 
   bool? lastLoudnessEnabled;
   double? lastLoudnessGainDb;
+  int loudnessEnhancerCallCount = 0;
   bool? lastFallbackEqEnabled;
   List<double> lastFallbackEqBands = const <double>[];
+  int fallbackEqCallCount = 0;
   Future<void> Function()? onPlayFuture;
 
   void emitPosition(Duration pos) {
@@ -266,6 +269,7 @@ class FakeAudioEnginePlayer implements AudioEnginePlayer {
     required bool enabled,
     required double targetGainDb,
   }) async {
+    loudnessEnhancerCallCount++;
     lastLoudnessEnabled = enabled;
     lastLoudnessGainDb = targetGainDb;
   }
@@ -275,6 +279,7 @@ class FakeAudioEnginePlayer implements AudioEnginePlayer {
     required bool enabled,
     required List<double> bandGainsDb,
   }) async {
+    fallbackEqCallCount++;
     lastFallbackEqEnabled = enabled;
     lastFallbackEqBands = List<double>.unmodifiable(bandGainsDb);
   }
@@ -1805,16 +1810,304 @@ void main() {
       },
     );
   });
+
+  group('JustAudioEnginePlayer effect guards', () {
+    late _MockAudioPlayer mockAudioPlayer;
+    late _MockAudioPipeline mockPipeline;
+    late _MockAndroidEqualizer mockEq;
+    late _MockAndroidLoudnessEnhancer mockEnhancer;
+    late List<_MockAndroidEqualizerBand> mockBands;
+    late bool eqEnabled;
+    late bool enhancerEnabled;
+    late JustAudioEnginePlayer player;
+
+    setUp(() {
+      mockAudioPlayer = _MockAudioPlayer();
+      mockPipeline = _MockAudioPipeline();
+      mockEq = _MockAndroidEqualizer();
+      mockEnhancer = _MockAndroidLoudnessEnhancer();
+      mockBands = List<_MockAndroidEqualizerBand>.generate(
+        5,
+        (_) => _MockAndroidEqualizerBand(),
+      );
+      eqEnabled = false;
+      enhancerEnabled = false;
+
+      when(
+        () => mockAudioPlayer.errorStream,
+      ).thenAnswer((_) => const Stream<PlayerException>.empty());
+      when(() => mockAudioPlayer.dispose()).thenAnswer((_) async {});
+      when(() => mockEq.enabled).thenAnswer((_) => eqEnabled);
+      when(() => mockEq.setEnabled(any())).thenAnswer((Invocation inv) async {
+        eqEnabled = inv.positionalArguments[0] as bool;
+      });
+      when(() => mockEq.parameters).thenAnswer(
+        (_) async => AndroidEqualizerParameters(
+          minDecibels: -15.0,
+          maxDecibels: 15.0,
+          bands: mockBands,
+        ),
+      );
+      for (final band in mockBands) {
+        when(() => band.setGain(any())).thenAnswer((_) async {});
+      }
+      when(() => mockEnhancer.enabled).thenAnswer((_) => enhancerEnabled);
+      when(() => mockEnhancer.setEnabled(any())).thenAnswer((
+        Invocation inv,
+      ) async {
+        enhancerEnabled = inv.positionalArguments[0] as bool;
+      });
+      when(() => mockEnhancer.setTargetGain(any())).thenAnswer((_) async {});
+
+      player = JustAudioEnginePlayer.forTesting(
+        audioPipeline: mockPipeline,
+        player: mockAudioPlayer,
+        equalizer: mockEq,
+        loudnessEnhancer: mockEnhancer,
+        logger: AppLogger(),
+      );
+    });
+
+    tearDown(() async {
+      await player.dispose();
+    });
+
+    test(
+      'skips redundant setEnabled calls for disabled and enabled fallback EQ',
+      () async {
+        const bands = <double>[0, 1, 2, 3, 4, 5, 4, 3, 2, 1];
+
+        // Already disabled: must not wake AndroidEqualizer / platform channel.
+        await player.setFallbackEqualizer(enabled: false, bandGainsDb: bands);
+        verifyNever(() => mockEq.setEnabled(any()));
+        verifyNever(() => mockEq.parameters);
+
+        // First enable turns effect on and applies gains.
+        await player.setFallbackEqualizer(enabled: true, bandGainsDb: bands);
+        verify(() => mockEq.setEnabled(true)).called(1);
+        verify(() => mockBands.first.setGain(0.0)).called(1);
+        verify(() => mockBands.last.setGain(1.0)).called(1);
+
+        // Second enable skips setEnabled(true) while still updating band gains.
+        await player.setFallbackEqualizer(
+          enabled: true,
+          bandGainsDb: const <double>[6, 6, 6, 6, 6, 6, 6, 6, 6, 6],
+        );
+        verifyNever(() => mockEq.setEnabled(true));
+        verify(() => mockBands.first.setGain(6.0)).called(1);
+
+        // Disabling once calls setEnabled(false); repeating it is skipped.
+        await player.setFallbackEqualizer(enabled: false, bandGainsDb: bands);
+        await player.setFallbackEqualizer(enabled: false, bandGainsDb: bands);
+        verify(() => mockEq.setEnabled(false)).called(1);
+      },
+    );
+
+    test(
+      'retries fallback EQ setEnabled(true) after a transient platform error',
+      () async {
+        var attempts = 0;
+        when(() => mockEq.setEnabled(true)).thenAnswer((_) async {
+          attempts++;
+          eqEnabled = true;
+          if (attempts == 1) {
+            throw Exception('Simulated platform failure');
+          }
+        });
+
+        await player.setFallbackEqualizer(
+          enabled: true,
+          bandGainsDb: const <double>[2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+        );
+        expect(attempts, 1);
+        verifyNever(() => mockBands.first.setGain(any()));
+
+        await player.setFallbackEqualizer(
+          enabled: true,
+          bandGainsDb: const <double>[3, 3, 3, 3, 3, 3, 3, 3, 3, 3],
+        );
+        expect(attempts, 2);
+        verify(() => mockBands.first.setGain(3.0)).called(1);
+      },
+    );
+
+    test(
+      'skips redundant setEnabled calls for disabled and enabled loudness enhancer',
+      () async {
+        // Already disabled: must not wake AndroidLoudnessEnhancer.
+        await player.setLoudnessEnhancer(enabled: false, targetGainDb: 0.0);
+        verifyNever(() => mockEnhancer.setEnabled(any()));
+        verifyNever(() => mockEnhancer.setTargetGain(any()));
+
+        // First enable turns effect on and sets clamped gain.
+        await player.setLoudnessEnhancer(enabled: true, targetGainDb: 2.5);
+        verify(() => mockEnhancer.setEnabled(true)).called(1);
+        verify(() => mockEnhancer.setTargetGain(2.5)).called(1);
+
+        // Second enable skips setEnabled(true) and clamps extreme gain.
+        await player.setLoudnessEnhancer(enabled: true, targetGainDb: 25.0);
+        verifyNever(() => mockEnhancer.setEnabled(true));
+        verify(() => mockEnhancer.setTargetGain(15.0)).called(1);
+
+        // Disabling once calls setEnabled(false); repeating it is skipped.
+        await player.setLoudnessEnhancer(enabled: false, targetGainDb: 0.0);
+        await player.setLoudnessEnhancer(enabled: false, targetGainDb: 0.0);
+        verify(() => mockEnhancer.setEnabled(false)).called(1);
+      },
+    );
+  });
+
+  group(
+    'Phase 3 (BUG-05 / BUG-10) — Resolve Cancellation & Reconnect Milestones',
+    () {
+      test(
+        'sets isCancelled to true when stream resolution exceeds timeout',
+        () async {
+          final logger = AppLogger(debugPrinter: (_) {});
+          bool Function()? capturedIsCancelled;
+          final resolverCalled = Completer<void>();
+          final hangForever = Completer<Result<ResolvedTrackSource>>();
+
+          final engine = DualAudioPlaybackEngine(
+            streamResolver: _CallbackResolver(
+              (Track track, bool forceRefresh) => hangForever.future,
+              onResolve: (bool Function()? isCancelled) {
+                capturedIsCancelled = isCancelled;
+                if (!resolverCalled.isCompleted) {
+                  resolverCalled.complete();
+                }
+              },
+            ),
+            sourceBuilder: StreamingSourceBuilder(
+              cacheManager: StreamingCacheManager(logger: logger),
+              logger: logger,
+            ),
+            logger: logger,
+            streamResolutionTimeout: const Duration(milliseconds: 40),
+            retryDelayBuilder: (_) => Duration.zero,
+            playerFactory: (_) => FakeAudioEnginePlayer(),
+          );
+          addTearDown(engine.dispose);
+
+          final res = await engine.playTrack(
+            const Track(
+              id: 'yt_timeout',
+              externalId: 'yt_timeout',
+              title: 'Slow Song',
+              artist: 'Artist',
+              sourceType: TrackSourceType.youtubeMusic,
+            ),
+          );
+
+          await resolverCalled.future;
+          expect(res.isFailure, isTrue);
+          expect(capturedIsCancelled, isNotNull);
+          expect(capturedIsCancelled!(), isTrue);
+        },
+      );
+
+      test(
+        'does not clear or re-log 0s/30s milestones on transient pos=0 during reconnect',
+        () async {
+          final logger = AppLogger(debugPrinter: (_) {});
+          final players = <FakeAudioEnginePlayer>[];
+          var resolveCount = 0;
+          final reconnectStarted = Completer<void>();
+          final allowReconnect = Completer<void>();
+
+          final engine = DualAudioPlaybackEngine(
+            streamResolver: _CallbackResolver((
+              Track track,
+              bool forceRefresh,
+            ) async {
+              resolveCount++;
+              if (resolveCount == 2) {
+                if (!reconnectStarted.isCompleted) {
+                  reconnectStarted.complete();
+                }
+                await allowReconnect.future;
+              }
+              return Result.success(
+                ResolvedTrackSource(
+                  uri: Uri.parse('https://example.com/song_$resolveCount.webm'),
+                  codec: AudioCodec.ogg,
+                  requiresBoundedRanges: false,
+                  mimeType: 'audio/webm',
+                  clientName: resolveCount == 1 ? 'visionOs' : 'android',
+                ),
+              );
+            }),
+            sourceBuilder: StreamingSourceBuilder(
+              cacheManager: StreamingCacheManager(logger: logger),
+              logger: logger,
+            ),
+            logger: logger,
+            retryDelayBuilder: (_) => Duration.zero,
+            playerFactory: (_) {
+              final p = FakeAudioEnginePlayer();
+              players.add(p);
+              return p;
+            },
+          );
+          addTearDown(engine.dispose);
+
+          await engine.playTrack(
+            const Track(
+              id: 'yt_ms',
+              externalId: 'yt_ms',
+              title: 'Milestone Song',
+              artist: 'Artist',
+              durationMs: 180000,
+              sourceType: TrackSourceType.youtubeMusic,
+            ),
+          );
+          final player = players.first;
+          await Future<void>.delayed(Duration.zero);
+          player.emitPosition(Duration.zero);
+          player.emitPosition(const Duration(seconds: 35));
+          await Future<void>.delayed(Duration.zero);
+
+          // Trigger playback error to enter _isReconnecting = true.
+          player.emitError(Exception('Simulated HTTP 403'));
+          await reconnectStarted.future;
+
+          // Transient pos=0 and restored pos=35s during reconnect must not clear
+          // or duplicate already-logged 0s/30s milestones.
+          player.emitPosition(Duration.zero);
+          player.emitPosition(const Duration(seconds: 35));
+          allowReconnect.complete();
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+
+          final exported = logger.exportText();
+          expect('Playback milestone 0s'.allMatches(exported).length, 1);
+          expect('Playback milestone 30s'.allMatches(exported).length, 1);
+        },
+      );
+    },
+  );
 }
 
+final class _MockAudioPlayer extends Mock implements AudioPlayer {}
+
+final class _MockAudioPipeline extends Mock implements AudioPipeline {}
+
+final class _MockAndroidEqualizer extends Mock implements AndroidEqualizer {}
+
+final class _MockAndroidLoudnessEnhancer extends Mock
+    implements AndroidLoudnessEnhancer {}
+
+final class _MockAndroidEqualizerBand extends Mock
+    implements AndroidEqualizerBand {}
+
 final class _CallbackResolver implements TrackStreamResolver {
-  _CallbackResolver(this._fn);
+  _CallbackResolver(this._fn, {this.onResolve});
 
   final Future<Result<ResolvedTrackSource>> Function(
     Track track,
     bool forceRefresh,
   )
   _fn;
+  final void Function(bool Function()? isCancelled)? onResolve;
 
   @override
   void invalidate(String trackId) {}
@@ -1832,7 +2125,11 @@ final class _CallbackResolver implements TrackStreamResolver {
     required AudioQualityPreference quality,
     required StreamingNetworkMode networkMode,
     bool forceRefresh = false,
-  }) => _fn(track, forceRefresh);
+    bool Function()? isCancelled,
+  }) {
+    onResolve?.call(isCancelled);
+    return _fn(track, forceRefresh);
+  }
 }
 
 final class _EnrichingTrackingResolver implements TrackStreamResolver {
@@ -1859,6 +2156,7 @@ final class _EnrichingTrackingResolver implements TrackStreamResolver {
     required AudioQualityPreference quality,
     required StreamingNetworkMode networkMode,
     bool forceRefresh = false,
+    bool Function()? isCancelled,
   }) async {
     return Result.success(
       ResolvedTrackSource(

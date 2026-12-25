@@ -269,7 +269,7 @@ final class DartYtMusicClientAdapter implements YtMusicClientAdapter {
   Future<PlaylistFull> getPlaylist(String playlistId) async {
     await ensureInitialized();
     return _ytMusic
-        .getPlaylist(playlistId)
+        .getPlaylist(_normalizePlaylistId(playlistId))
         .timeout(AppConstants.streamConnectTimeout);
   }
 
@@ -277,8 +277,19 @@ final class DartYtMusicClientAdapter implements YtMusicClientAdapter {
   Future<List<VideoDetailed>> getPlaylistVideos(String playlistId) async {
     await ensureInitialized();
     return _ytMusic
-        .getPlaylistVideos(playlistId)
+        .getPlaylistVideos(_normalizePlaylistId(playlistId))
         .timeout(AppConstants.streamConnectTimeout);
+  }
+
+  /// Ensures non-empty playlist IDs carry the `VL` prefix required by
+  /// YouTube Music's `browse` endpoint (`dart_ytmusic_api 1.3.7` only
+  /// prefixes `PL...` IDs).
+  static String _normalizePlaylistId(String playlistId) {
+    final trimmed = playlistId.trim();
+    if (trimmed.isEmpty || trimmed.startsWith('VL')) {
+      return trimmed;
+    }
+    return 'VL$trimmed';
   }
 
   @override

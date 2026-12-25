@@ -216,6 +216,7 @@ void main() {
                 Track track,
                 AudioQualityPreference quality, {
                 bool forceRefresh = false,
+                bool Function()? isCancelled,
               }) async {
                 capturedQuality = quality;
                 return Result.success(
@@ -594,6 +595,7 @@ void main() {
                 String? preferredMime,
                 AudioCodec? preferredCodec,
                 bool preserveCodec,
+                bool excludeFailedClients,
               })
             >[];
         final repo = _RecordingYtmRepo((
@@ -603,12 +605,15 @@ void main() {
           String? preferredMimeType,
           AudioCodec? preferredCodec,
           bool preserveCodec = false,
+          bool excludeFailedClients = false,
+          bool Function()? isCancelled,
         }) async {
           calls.add((
             forceRefresh: forceRefresh,
             preferredMime: preferredMimeType,
             preferredCodec: preferredCodec,
             preserveCodec: preserveCodec,
+            excludeFailedClients: excludeFailedClients,
           ));
           return Result.success(
             YtmPlayableStream(
@@ -657,8 +662,10 @@ void main() {
         expect(reported.first.client, 'visionOs');
         expect(reported.first.codec, isNull);
         expect(calls, hasLength(2));
+        expect(calls.first.excludeFailedClients, isFalse);
         expect(calls.last.forceRefresh, isTrue);
         expect(calls.last.preserveCodec, isTrue);
+        expect(calls.last.excludeFailedClients, isTrue);
         expect(calls.last.preferredMime, 'audio/webm');
         expect(calls.last.preferredCodec, AudioCodec.ogg);
       },
@@ -1278,6 +1285,84 @@ void main() {
         expect(source.activeUri, initialUri);
       },
     );
+
+    test(
+      'refuses duplicate already-failed clientName returned by onRefreshStream',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(128, (int i) => i % 251),
+        );
+        final logger = AppLogger();
+        var hitRefreshedUri = false;
+        var refreshCalls = 0;
+
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/refreshed') {
+            hitRefreshedUri = true;
+            req.response.statusCode = HttpStatus.partialContent;
+            await req.response.close();
+            return;
+          }
+          final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)!;
+          final spec = rangeHeader.replaceFirst('bytes=', '').split('-');
+          final start = int.parse(spec[0]);
+          if (start >= 64) {
+            req.response.statusCode = HttpStatus.forbidden;
+            await req.response.close();
+            return;
+          }
+          final end = int.parse(spec[1]).clamp(0, payload.length - 1);
+          final slice = Uint8List.sublistView(payload, start, end + 1);
+          req.response.statusCode = HttpStatus.partialContent;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, 'audio/webm');
+          req.response.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/${payload.length}',
+          );
+          req.response.contentLength = slice.length;
+          req.response.add(slice);
+          await req.response.close();
+        });
+
+        final baseUrl = 'http://${server.address.host}:${server.port}';
+        final initialUri = Uri.parse('$baseUrl/initial');
+        final source = BoundedRangeAudioSource(
+          uri: initialUri,
+          contentLength: payload.length,
+          mimeType: 'audio/webm',
+          clientName: 'visionOs',
+          chunkSizeBytes: 64,
+          logger: logger,
+          onRefreshStream: ({String? failedClientName}) async {
+            refreshCalls++;
+            return ResolvedTrackSource(
+              uri: Uri.parse('$baseUrl/refreshed'),
+              codec: AudioCodec.ogg,
+              requiresBoundedRanges: true,
+              contentLength: payload.length,
+              mimeType: 'audio/webm',
+              clientName: 'visionOs',
+            );
+          },
+        );
+
+        // ignore: experimental_member_use
+        final response = await source.request();
+        await expectLater(
+          response.stream.drain<void>(),
+          throwsA(isA<HttpException>()),
+        );
+        expect(refreshCalls, 1);
+        expect(hitRefreshedUri, isFalse);
+        expect(source.activeUri, initialUri);
+        expect(
+          logger.exportText(),
+          contains('Refusing already-failed client=visionOs'),
+        );
+      },
+    );
   });
 }
 
@@ -1291,6 +1376,8 @@ final class _RecordingYtmRepo implements YouTubeMusicRepository {
     String? preferredMimeType,
     AudioCodec? preferredCodec,
     bool preserveCodec,
+    bool excludeFailedClients,
+    bool Function()? isCancelled,
   })
   _resolve;
 
@@ -1354,6 +1441,8 @@ final class _RecordingYtmRepo implements YouTubeMusicRepository {
     String? preferredMimeType,
     AudioCodec? preferredCodec,
     bool preserveCodec = false,
+    bool excludeFailedClients = false,
+    bool Function()? isCancelled,
   }) => _resolve(
     videoId,
     quality: quality,
@@ -1361,6 +1450,8 @@ final class _RecordingYtmRepo implements YouTubeMusicRepository {
     preferredMimeType: preferredMimeType,
     preferredCodec: preferredCodec,
     preserveCodec: preserveCodec,
+    excludeFailedClients: excludeFailedClients,
+    isCancelled: isCancelled,
   );
 
   @override

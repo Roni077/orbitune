@@ -156,5 +156,61 @@ void main() {
         tempDir.deleteSync(recursive: true);
       }
     });
+
+    test(
+      'fresh v2 creation omits upgrade log while v1-to-v2 migration logs upgrade',
+      () async {
+        final freshLogger = AppLogger(debugPrinter: (_) {});
+        final freshHelper = DatabaseHelper(
+          logger: freshLogger,
+          databaseFactory: databaseFactoryFfi,
+          databasePath: inMemoryDatabasePath,
+          schemaVersion: 2,
+        );
+        await freshHelper.database;
+        await freshHelper.close();
+
+        final freshMessages = freshLogger.entries
+            .map((LogEntry e) => e.message)
+            .toList();
+        expect(freshMessages, contains('Creating Orbitune schema v2'));
+        expect(
+          freshMessages.any((String m) => m.contains('Upgrading Orbitune')),
+          isFalse,
+        );
+
+        final tempDir = Directory.systemTemp.createTempSync(
+          'orbitune_db_log_mig_',
+        );
+        final dbPath = PathUtils.join(tempDir.path, 'log_mig_test.db');
+        try {
+          final v1 = DatabaseHelper(
+            logger: AppLogger(debugPrinter: (_) {}),
+            databaseFactory: databaseFactoryFfi,
+            databasePath: dbPath,
+            schemaVersion: 1,
+          );
+          await v1.database;
+          await v1.close();
+
+          final upgradeLogger = AppLogger(debugPrinter: (_) {});
+          final v2 = DatabaseHelper(
+            logger: upgradeLogger,
+            databaseFactory: databaseFactoryFfi,
+            databasePath: dbPath,
+            schemaVersion: 2,
+          );
+          await v2.database;
+          await v2.close();
+
+          expect(
+            upgradeLogger.entries.map((LogEntry e) => e.message),
+            contains('Upgrading Orbitune schema from v1 to v2'),
+          );
+        } finally {
+          tempDir.deleteSync(recursive: true);
+        }
+      },
+    );
   });
 }

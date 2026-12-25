@@ -70,6 +70,7 @@ class BoundedRangeAudioSource extends StreamAudioSource {
 
   final HttpClient Function() _httpClientFactory;
   final AppLogger? _logger;
+  final Set<String> _failedRefreshClients = <String>{};
 
   static HttpClient _defaultHttpClient() => HttpClient()
     ..connectionTimeout = const Duration(seconds: 8)
@@ -483,19 +484,35 @@ class BoundedRangeAudioSource extends StreamAudioSource {
     if (refresh == null) {
       Error.throwWithStackTrace(lastError!, lastStack!);
     }
+    final failedClient = _clientName;
+    if (failedClient != null && failedClient.isNotEmpty) {
+      _failedRefreshClients.add(failedClient);
+    }
     _logger?.warning(
       'BoundedRange',
       'Chunk error (${lastError.runtimeType}) at '
           'bytes=$startInclusive-$endInclusive '
-          'failedClient=${_clientName ?? "<none>"}; invoking onRefreshStream: '
+          'failedClient=${failedClient ?? "<none>"}; invoking onRefreshStream: '
           '$lastError',
     );
-    final refreshed = await refresh(failedClientName: _clientName);
+    final refreshed = await refresh(failedClientName: failedClient);
     if (refreshed == null) {
       _logger?.warning(
         'BoundedRange',
         'onRefreshStream returned null for bytes=$startInclusive-$endInclusive '
-            'failedClient=${_clientName ?? "<none>"}.',
+            'failedClient=${failedClient ?? "<none>"}.',
+      );
+      Error.throwWithStackTrace(lastError!, lastStack!);
+    }
+    final refreshedClient = refreshed.clientName;
+    if (refreshedClient != null &&
+        refreshedClient.isNotEmpty &&
+        _failedRefreshClients.contains(refreshedClient)) {
+      _logger?.warning(
+        'BoundedRange',
+        'Refusing already-failed client=$refreshedClient returned by '
+            'onRefreshStream at bytes=$startInclusive-$endInclusive '
+            '(failedClients=${_failedRefreshClients.toList()}).',
       );
       Error.throwWithStackTrace(lastError!, lastStack!);
     }

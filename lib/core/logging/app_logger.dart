@@ -78,6 +78,7 @@ final class AppLogger {
     'pot',
     'n',
     'ip',
+    'key',
   };
 
   static final RegExp _urlPattern = RegExp(r'https?://[^\s<>"]+');
@@ -122,13 +123,26 @@ final class AppLogger {
   }
 
   /// Formats drained native Kotlin log lines as a redacted report section.
-  static String formatNativeLogsSection(List<String> lines) {
+  ///
+  /// Set [includeHeader] to `false` and supply [linePrefix] (for example
+  /// `'[NATIVE] '`) when appending incremental native batches into a session
+  /// log without repeating section dividers.
+  static String formatNativeLogsSection(
+    List<String> lines, {
+    bool includeHeader = true,
+    String linePrefix = '',
+  }) {
     if (lines.isEmpty) {
       return '';
     }
-    final buffer = StringBuffer()..writeln('--- Native Logs ---');
+    final buffer = StringBuffer();
+    if (includeHeader) {
+      buffer.writeln('--- Native Logs ---');
+    }
     for (final line in lines) {
-      buffer.writeln(sanitizeMessageUrls(line));
+      buffer
+        ..write(linePrefix)
+        ..writeln(sanitizeMessageUrls(line));
     }
     return buffer.toString();
   }
@@ -137,7 +151,7 @@ final class AppLogger {
   ///
   /// Keeps diagnostic parameters such as `itag`, `mime`, `clen`, `expire`,
   /// `c`, `ump`, and `sabr` intact while dropping `sig`, `signature`, `s`,
-  /// `lsig`, `pot`, `n`, and `ip` (case-insensitive).
+  /// `lsig`, `pot`, `n`, `ip`, and `key` (case-insensitive).
   static String sanitizeUrlForLog(Uri uri) {
     if (uri.queryParametersAll.isEmpty) {
       return uri.toString();

@@ -68,6 +68,11 @@ abstract interface class YouTubeMusicRepository {
   ///
   /// Set [preserveCodec] with [preferredMimeType] and/or [preferredCodec] for
   /// safe mid-stream refreshes so incompatible containers are never spliced.
+  ///
+  /// Set [excludeFailedClients] to avoid returning clients previously marked
+  /// failed for [videoId] (for example, mid-stream HTTP 403 refreshes).
+  /// Pass [isCancelled] to abort client fallback loops immediately when the
+  /// caller times out, skips, or disposes.
   Future<Result<YtmPlayableStream>> resolvePlayableStream(
     String videoId, {
     required AudioQualityPreference quality,
@@ -75,6 +80,8 @@ abstract interface class YouTubeMusicRepository {
     String? preferredMimeType,
     AudioCodec? preferredCodec,
     bool preserveCodec = false,
+    bool excludeFailedClients = false,
+    bool Function()? isCancelled,
   });
 
   /// Clears cached YouTube Music metadata and short-lived stream entries.
