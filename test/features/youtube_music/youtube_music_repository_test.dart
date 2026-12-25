@@ -188,6 +188,7 @@ void main() {
             any(),
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         );
       },
@@ -740,7 +741,7 @@ void main() {
     );
 
     test(
-      'deduplicates missing-artist warnings per (source, id) across rebuilds',
+      'deduplicates missing-artist logs per (source, id) across rebuilds',
       () async {
         final repo = createRepo();
         when(() => ytmClient.getHomeSections()).thenAnswer(
@@ -772,11 +773,25 @@ void main() {
         await repo.getHomeSections(forceRefresh: true);
         await repo.getHomeSections(forceRefresh: true);
 
+        final songDebugs = logger.entries
+            .where(
+              (LogEntry e) =>
+                  e.level == LogLevel.debug &&
+                  e.message.contains('in _mapSongDetailed for id=dup_song_1'),
+            )
+            .length;
         final songWarnings = logger.entries
             .where(
               (LogEntry e) =>
                   e.level == LogLevel.warning &&
                   e.message.contains('in _mapSongDetailed for id=dup_song_1'),
+            )
+            .length;
+        final videoDebugs = logger.entries
+            .where(
+              (LogEntry e) =>
+                  e.level == LogLevel.debug &&
+                  e.message.contains('in _mapVideoDetailed for id=dup_vid_1'),
             )
             .length;
         final videoWarnings = logger.entries
@@ -786,8 +801,10 @@ void main() {
                   e.message.contains('in _mapVideoDetailed for id=dup_vid_1'),
             )
             .length;
-        expect(songWarnings, 1);
-        expect(videoWarnings, 1);
+        expect(songDebugs, 1);
+        expect(songWarnings, 0);
+        expect(videoDebugs, 1);
+        expect(videoWarnings, 0);
 
         // Same videoId from a different source still logs once.
         when(() => ytmClient.getSong('dup_song_1')).thenAnswer(
@@ -856,24 +873,105 @@ void main() {
         );
         await repo.getHomeSections(forceRefresh: true);
 
-        final firstKeyWarnings = logger.entries
+        final firstKeyDebugs = logger.entries
             .where(
               (LogEntry e) =>
-                  e.level == LogLevel.warning &&
+                  e.level == LogLevel.debug &&
                   e.message.contains('in _mapSongDetailed for id=cap_song_0 '),
             )
             .length;
-        final lastKeyWarnings = logger.entries
+        final lastKeyDebugs = logger.entries
             .where(
               (LogEntry e) =>
-                  e.level == LogLevel.warning &&
+                  e.level == LogLevel.debug &&
                   e.message.contains(
                     'in _mapSongDetailed for id=cap_song_256 ',
                   ),
             )
             .length;
-        expect(firstKeyWarnings, 2);
-        expect(lastKeyWarnings, 1);
+        expect(firstKeyDebugs, 2);
+        expect(lastKeyDebugs, 1);
+      },
+    );
+
+    test(
+      'downgrades known non-artist tokens to debug and keeps unexpected ones at warning',
+      () async {
+        final repo = createRepo();
+        when(() => ytmClient.getHomeSections()).thenAnswer(
+          (_) async => <HomeSection>[
+            HomeSection(
+              title: 'Quick Picks',
+              contents: <dynamic>[
+                VideoDetailed(
+                  type: 'VIDEO',
+                  videoId: 'lvl_video',
+                  name: 'Vid',
+                  artist: ArtistBasic(name: '  video '),
+                  duration: 200,
+                  thumbnails: const <ThumbnailFull>[],
+                ),
+                SongDetailed(
+                  type: 'SONG',
+                  videoId: 'lvl_song',
+                  name: 'Sng',
+                  artist: ArtistBasic(name: 'Song'),
+                  duration: 180,
+                  thumbnails: const <ThumbnailFull>[],
+                ),
+                SongDetailed(
+                  type: 'SONG',
+                  videoId: 'lvl_dur',
+                  name: 'Long Mix',
+                  artist: ArtistBasic(name: '1:02:03'),
+                  duration: 3723,
+                  thumbnails: const <ThumbnailFull>[],
+                ),
+                SongDetailed(
+                  type: 'SONG',
+                  videoId: 'lvl_empty',
+                  name: 'Empty Artist',
+                  artist: ArtistBasic(name: '   '),
+                  duration: 190,
+                  thumbnails: const <ThumbnailFull>[],
+                ),
+                SongDetailed(
+                  type: 'SONG',
+                  videoId: 'lvl_topic',
+                  name: 'Bare Topic',
+                  artist: ArtistBasic(name: ' - Topic'),
+                  duration: 210,
+                  thumbnails: const <ThumbnailFull>[],
+                ),
+                SongDetailed(
+                  type: 'SONG',
+                  videoId: 'lvl_views',
+                  name: 'Views Token',
+                  artist: ArtistBasic(name: '1.2M views'),
+                  duration: 220,
+                  thumbnails: const <ThumbnailFull>[],
+                ),
+              ],
+            ),
+          ],
+        );
+
+        await repo.getHomeSections(forceRefresh: true);
+
+        LogLevel levelFor(String id) => logger.entries
+            .singleWhere(
+              (LogEntry e) =>
+                  e.message.contains('Missing/unknown artist') &&
+                  e.message.contains('id=$id '),
+            )
+            .level;
+
+        expect(levelFor('lvl_video'), LogLevel.debug);
+        expect(levelFor('lvl_song'), LogLevel.debug);
+        expect(levelFor('lvl_dur'), LogLevel.debug);
+        expect(levelFor('lvl_empty'), LogLevel.warning);
+        expect(levelFor('lvl_topic'), LogLevel.warning);
+        expect(levelFor('lvl_views'), LogLevel.warning);
       },
     );
   });

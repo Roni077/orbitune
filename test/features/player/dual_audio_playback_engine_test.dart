@@ -73,6 +73,11 @@ class FakeAudioEnginePlayer implements AudioEnginePlayer {
     _durationController.add(dur);
   }
 
+  void emitCurrentIndex(int? idx) {
+    _currentIndex = idx;
+    _indexController.add(idx);
+  }
+
   void emitCompleted() {
     _playing = false;
     _processingState = EngineProcessingState.completed;
@@ -2085,6 +2090,374 @@ void main() {
       );
     },
   );
+
+  group('docs/fix2.md Phase 3 — Gapless Milestones & In-Flight Resolve Guard', () {
+    test(
+      'does not emit spurious 0s milestone for outgoing track when pos=0 and next dur precede currentIndex',
+      () async {
+        final logger = AppLogger(debugPrinter: (_) {});
+        final players = <FakeAudioEnginePlayer>[];
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.webm'),
+                codec: AudioCodec.ogg,
+                requiresBoundedRanges: false,
+                mimeType: 'audio/webm',
+                clientName: 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: logger),
+            logger: logger,
+          ),
+          logger: logger,
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        const trackA = Track(
+          id: '1lNERnh-ZZo',
+          sourceType: TrackSourceType.directUrl,
+          title: 'Track A',
+          artist: 'Artist A',
+          durationMs: 387000,
+          streamUri: 'https://example.com/a.webm',
+        );
+        const trackB = Track(
+          id: 'S0y4EihmgSQ',
+          sourceType: TrackSourceType.directUrl,
+          title: 'Track B',
+          artist: 'Artist B',
+          durationMs: 370000,
+          streamUri: 'https://example.com/b.webm',
+        );
+
+        await engine.setQueue(<Track>[trackA, trackB], initialIndex: 0);
+        final player = players.first;
+        player.emitDuration(const Duration(seconds: 387));
+        player.emitPosition(const Duration(seconds: 30));
+        player.emitPosition(const Duration(seconds: 60));
+        await Future<void>.delayed(Duration.zero);
+
+        // Simulate real just_audio gapless event order: incoming duration and
+        // position=0 fire BEFORE currentIndexStream advances to 1.
+        player.emitDuration(const Duration(seconds: 370));
+        player.emitPosition(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+
+        player.emitCurrentIndex(1);
+        player.emitPosition(const Duration(milliseconds: 2));
+        await Future<void>.delayed(Duration.zero);
+
+        final messages = logger.entries
+            .map((LogEntry e) => e.message)
+            .toList(growable: false);
+        expect(
+          messages.where(
+            (String m) =>
+                m.contains('Playback milestone 0s trackId=1lNERnh-ZZo'),
+          ),
+          hasLength(1),
+        );
+        expect(
+          messages.any(
+            (String m) =>
+                m.contains('Playback milestone 0s trackId=1lNERnh-ZZo') &&
+                m.contains('durMs=370000'),
+          ),
+          isFalse,
+        );
+        expect(
+          messages.where(
+            (String m) =>
+                m.contains('Playback milestone 0s trackId=S0y4EihmgSQ') &&
+                m.contains('durMs=370000'),
+          ),
+          hasLength(1),
+        );
+      },
+    );
+
+    test(
+      'resets milestones on explicit seek(0) and RepeatMode.one restart',
+      () async {
+        final logger = AppLogger(debugPrinter: (_) {});
+        final players = <FakeAudioEnginePlayer>[];
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.mp3'),
+                codec: AudioCodec.mp3,
+                clientName: 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: logger),
+            logger: logger,
+          ),
+          logger: logger,
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        // Use crossfade/single mode so RepeatMode.one restarts via completion.
+        await engine.applySettings(
+          crossfadeSeconds: 2,
+          gaplessPlayback: true,
+          audioQuality: AudioQualityPreference.high,
+          playbackSpeed: 1.0,
+          networkMode: StreamingNetworkMode.all,
+          bufferProfile: BufferProfile.balanced,
+          maxCacheSizeMb: 0,
+        );
+        await engine.setRepeatMode(OrbituneRepeatMode.one);
+        await engine.playTrack(sampleTracks().first);
+        final player = players.first;
+        player.emitDuration(const Duration(seconds: 60));
+        player.emitPosition(const Duration(seconds: 35));
+        await Future<void>.delayed(Duration.zero);
+
+        // Explicit seek to 0 arms milestone reset and logs a second 0s.
+        await engine.seek(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+
+        // Reaching end under RepeatMode.one arms milestone reset again.
+        player.emitPosition(const Duration(seconds: 60));
+        await Future<void>.delayed(Duration.zero);
+        player.emitCompleted();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        player.emitPosition(const Duration(milliseconds: 250));
+        await Future<void>.delayed(Duration.zero);
+
+        final zeroMilestones = logger.entries
+            .map((LogEntry e) => e.message)
+            .where((String m) => m.contains('Playback milestone 0s'))
+            .toList(growable: false);
+        expect(zeroMilestones, hasLength(3));
+      },
+    );
+
+    test(
+      'deduplicates overlapping gapless pre-resolutions and awaits in-flight on skipToIndex',
+      () async {
+        final logger = AppLogger(debugPrinter: (_) {});
+        final players = <FakeAudioEnginePlayer>[];
+        final yt2Gate = Completer<void>();
+        var yt2ResolveCalls = 0;
+
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            if (track.id == 'yt_2') {
+              yt2ResolveCalls++;
+              await yt2Gate.future;
+            }
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.webm'),
+                codec: AudioCodec.ogg,
+                requiresBoundedRanges: false,
+                mimeType: 'audio/webm',
+                clientName: 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: logger),
+            logger: logger,
+          ),
+          logger: logger,
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(() async {
+          if (!yt2Gate.isCompleted) {
+            yt2Gate.complete();
+          }
+          await engine.dispose();
+        });
+
+        await engine.setQueue(const <Track>[
+          Track(
+            id: 'yt_1',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'YT One',
+            artist: 'Artist',
+          ),
+          Track(
+            id: 'yt_2',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'YT Two',
+            artist: 'Artist',
+          ),
+        ], initialIndex: 0);
+        await Future<void>.delayed(Duration.zero);
+        final setSourcesCallsBeforeSkip =
+            players.first.setAudioSourcesCallCount;
+        expect(yt2ResolveCalls, 1);
+
+        // Trigger overlapping pre-resolve via addToQueue (still aroundIndex=0).
+        await engine.addToQueue(
+          const Track(
+            id: 'yt_3',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'YT Three',
+            artist: 'Artist',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(yt2ResolveCalls, 1);
+
+        // User skips directly to index 1 while yt_2 is still in flight;
+        // must await the existing resolve rather than calling _loadCurrentMode.
+        final skipFuture = engine.skipToIndex(1);
+        await Future<void>.delayed(Duration.zero);
+        expect(yt2ResolveCalls, 1);
+
+        yt2Gate.complete();
+        final skipRes = await skipFuture.timeout(const Duration(seconds: 2));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(skipRes.isSuccess, isTrue);
+        expect(yt2ResolveCalls, 1);
+        expect(
+          players.first.setAudioSourcesCallCount,
+          setSourcesCallsBeforeSkip,
+        );
+        expect(players.first.loadedSources, hasLength(3));
+        expect(engine.state.currentIndex, 1);
+        expect(
+          logger.entries
+              .map((LogEntry e) => e.message)
+              .where(
+                (String m) =>
+                    m.contains('Selected transport=directUri trackId=yt_2'),
+              ),
+          hasLength(1),
+        );
+      },
+    );
+
+    test(
+      'shifts in-flight gapless resolve key on playNext without leaking lock',
+      () async {
+        final logger = AppLogger(debugPrinter: (_) {});
+        final players = <FakeAudioEnginePlayer>[];
+        final yt2Gate = Completer<void>();
+        var yt2ResolveCalls = 0;
+
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            if (track.id == 'yt_2') {
+              yt2ResolveCalls++;
+              await yt2Gate.future;
+            }
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.webm'),
+                codec: AudioCodec.ogg,
+                requiresBoundedRanges: false,
+                mimeType: 'audio/webm',
+                clientName: 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: logger),
+            logger: logger,
+          ),
+          logger: logger,
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(() async {
+          if (!yt2Gate.isCompleted) {
+            yt2Gate.complete();
+          }
+          await engine.dispose();
+        });
+
+        await engine.setQueue(const <Track>[
+          Track(
+            id: 'yt_1',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'YT One',
+            artist: 'Artist',
+          ),
+          Track(
+            id: 'yt_2',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'YT Two',
+            artist: 'Artist',
+          ),
+        ], initialIndex: 0);
+        await Future<void>.delayed(Duration.zero);
+        expect(yt2ResolveCalls, 1);
+
+        // Insert yt_inserted at index 1 while yt_2 is in flight, shifting yt_2 to 2.
+        await engine.playNext(
+          const Track(
+            id: 'yt_inserted',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'YT Inserted',
+            artist: 'Artist',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          engine.state.queue.map((Track t) => t.id),
+          equals(<String>['yt_1', 'yt_inserted', 'yt_2']),
+        );
+        // Shift kept yt_2 guarded at index 2 so pre-resolve did not re-run it.
+        expect(yt2ResolveCalls, 1);
+
+        yt2Gate.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        expect(players.first.loadedSources, hasLength(3));
+        expect(yt2ResolveCalls, 1);
+        expect(
+          logger.entries
+              .map((LogEntry e) => e.message)
+              .where(
+                (String m) =>
+                    m.contains('Selected transport=directUri trackId=yt_2'),
+              ),
+          hasLength(1),
+        );
+      },
+    );
+  });
 }
 
 final class _MockAudioPlayer extends Mock implements AudioPlayer {}

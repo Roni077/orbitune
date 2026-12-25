@@ -1022,6 +1022,15 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
     return parts.first;
   }
 
+  bool _isKnownNonArtistToken(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return false;
+    final lower = trimmed.toLowerCase();
+    return lower == 'video' ||
+        lower == 'song' ||
+        _durationLikePattern.hasMatch(trimmed);
+  }
+
   void _logMissingArtist({
     required String source,
     required String id,
@@ -1035,10 +1044,13 @@ final class YouTubeMusicRepositoryImpl implements YouTubeMusicRepository {
       _loggedMissingArtistKeys.remove(_loggedMissingArtistKeys.first);
     }
     _loggedMissingArtistKeys.add(key);
-    _logger.warning(
-      'YouTubeMusicRepo',
-      'Missing/unknown artist in $source for id=$id (raw="$rawArtist")',
-    );
+    final message =
+        'Missing/unknown artist in $source for id=$id (raw="$rawArtist")';
+    if (_isKnownNonArtistToken(rawArtist)) {
+      _logger.debug('YouTubeMusicRepo', message);
+    } else {
+      _logger.warning('YouTubeMusicRepo', message);
+    }
   }
 
   YtmDiscoveryItem _mapSongDetailed(SongDetailed s, {String? fallbackArt}) {

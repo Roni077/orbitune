@@ -48,12 +48,15 @@ class StreamClient {
       url.host.isNotEmpty &&
       (url.scheme == 'http' || url.scheme == 'https');
 
-  static List<StreamInfo> _selectProbeCandidates(List<StreamInfo> streams) {
+  static List<StreamInfo> _selectProbeCandidates(
+    List<StreamInfo> streams, {
+    bool audioOnly = false,
+  }) {
     final ordered = <StreamInfo>[
       ...streams.whereType<AudioOnlyStreamInfo>(),
       ...streams.whereType<HlsAudioStreamInfo>(),
       ...streams.whereType<AudioStreamInfo>(),
-      ...streams,
+      if (!audioOnly) ...streams,
     ];
     final seenTags = <int>{};
     final candidates = <StreamInfo>[];
@@ -106,7 +109,9 @@ class StreamClient {
           'Use the ytClient parameter instead passing the proper [YoutubeApiClient]s')
       bool fullManifest = false,
       List<YoutubeApiClient>? ytClients,
-      bool requireWatchPage = true}) async {
+      bool requireWatchPage = true,
+      bool audioOnly = false,
+      bool Function()? isCancelled}) async {
     assert(ytClients == null || ytClients.isNotEmpty,
         'ytClients cannot be an empty list');
 
@@ -139,6 +144,9 @@ class StreamClient {
     Object? lastException;
 
     for (final client in clients) {
+      if (isCancelled?.call() ?? false) {
+        throw TransientFailureException('Stream extraction cancelled.');
+      }
       _logger.fine(
           'Getting stream manifest for video $videoId with client: ${client.payload['context']['client']['clientName']}');
       try {
@@ -160,7 +168,13 @@ class StreamClient {
           // this URL, or googlevideo.com will return 403 even for a
           // perfectly valid, PO-Token-exempt stream.
           final headers = clientRequestHeaders(client);
-          final probeCandidates = _selectProbeCandidates(streams);
+          final probeCandidates =
+              _selectProbeCandidates(streams, audioOnly: audioOnly);
+          if (probeCandidates.isEmpty) {
+            throw VideoUnavailableException(
+              'Video "$videoId" does not contain any playable audio streams.',
+            );
+          }
           final rejectedUrls = <Uri>{};
           int? last403Tag;
           Object? lastProbeError;
@@ -168,6 +182,9 @@ class StreamClient {
           var probeSucceeded = false;
 
           for (final candidate in probeCandidates) {
+            if (isCancelled?.call() ?? false) {
+              throw TransientFailureException('Stream extraction cancelled.');
+            }
             try {
               final response = await _httpClient.head(
                 candidate.url,
@@ -205,8 +222,11 @@ class StreamClient {
           uniqueStreams.addAll(
             streams.where((s) => !rejectedUrls.contains(s.url)),
           );
-        });
+        }, isCancelled: isCancelled);
       } catch (e, s) {
+        if (isCancelled?.call() ?? false) {
+          rethrow;
+        }
         _logger.severe(
             'Failed to get stream manifest for video $videoId with client: ${client.payload['context']['client']['clientName']}. Reason: $e\n',
             e,
@@ -217,7 +237,12 @@ class StreamClient {
 
     // If the user has not provided any client retry with the tv which work also in some restricted videos.
     if (uniqueStreams.isEmpty && ytClients == null) {
-      return getManifest(videoId, ytClients: [YoutubeApiClient.tv]);
+      return getManifest(
+        videoId,
+        ytClients: [YoutubeApiClient.tv],
+        audioOnly: audioOnly,
+        isCancelled: isCancelled,
+      );
     }
     if (uniqueStreams.isEmpty) {
       if (lastException is Error && lastException.stackTrace != null) {

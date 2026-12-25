@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:logging/logging.dart' as pkg_logging;
 import 'package:mocktail/mocktail.dart';
 import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
@@ -12,6 +13,8 @@ import 'package:orbitune/features/player/domain/track.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
 import 'package:orbitune/features/youtube_music/data/yt_session_bridge.dart';
 import 'package:orbitune/features/youtube_music/data/yt_stream_resolver.dart';
+// ignore: implementation_imports
+import 'package:youtube_explode_dart/src/retry.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 class _MockYtStreamManifestClient extends Mock
@@ -52,6 +55,7 @@ void main() {
             'vid_1234567',
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).thenAnswer((Invocation invocation) async {
           final client = invocation.namedArguments[#client] as YoutubeApiClient;
@@ -123,6 +127,7 @@ void main() {
             'vid_1234567',
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).called(3);
 
@@ -148,6 +153,7 @@ void main() {
             'vid_retry01',
             client: any(named: 'client'),
             requireWatchPage: false,
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).thenAnswer((_) async {
           calls++;
@@ -189,6 +195,7 @@ void main() {
             'vid_suzume',
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).thenAnswer((Invocation invocation) async {
           final client = invocation.namedArguments[#client] as YoutubeApiClient;
@@ -239,7 +246,6 @@ void main() {
             'ANDROID',
             'TVHTML5',
             'WEB_EMBEDDED_PLAYER',
-            'TVHTML5',
             'IOS',
           ]),
         );
@@ -317,6 +323,7 @@ void main() {
             'vid_rotate',
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).thenAnswer((Invocation invocation) async {
           final client = invocation.namedArguments[#client] as YoutubeApiClient;
@@ -403,6 +410,7 @@ void main() {
             'vid_bridge',
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).thenThrow(YoutubeExplodeException('HTTP 403'));
 
@@ -501,16 +509,7 @@ void main() {
         );
         expect(
           resolver.clientProfileNames,
-          equals(<String>[
-            'visionOs',
-            'android',
-            'tv',
-            'webEmbedded',
-            'tvDowngraded',
-            'ios',
-            'mweb',
-            'mediaConnect',
-          ]),
+          equals(<String>['visionOs', 'android', 'tv', 'webEmbedded', 'ios']),
         );
         expect(resolver.clientProfileNames, isNot(contains('androidVr')));
         expect(resolver.clientProfileNames, isNot(contains('androidSdkless')));
@@ -562,6 +561,7 @@ void main() {
             'vid_no_shortcut',
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).thenAnswer((Invocation invocation) async {
           final client = invocation.namedArguments[#client] as YoutubeApiClient;
@@ -628,6 +628,7 @@ void main() {
             'vid_preserve',
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).thenAnswer((Invocation invocation) async {
           final client = invocation.namedArguments[#client] as YoutubeApiClient;
@@ -736,6 +737,8 @@ void main() {
             'vid_manifest_meta',
             ytClients: any(named: 'ytClients'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            audioOnly: any(named: 'audioOnly'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).thenAnswer((_) async => StreamManifest(<StreamInfo>[mockAudio]));
 
@@ -789,7 +792,7 @@ void main() {
     );
 
     test(
-      'tokenless clients skip visitorData lookup while non-tokenless try sw.js_data before WebView bridge',
+      'tokenless clients fetch sw.js_data once without WebView and cache visitorData for all clients',
       () async {
         var swCalls = 0;
         final postedBodies = <Map<String, dynamic>>[];
@@ -850,21 +853,25 @@ void main() {
           logger: logger,
         );
 
-        // Tokenless clients (visionOs, android) must not trigger sw.js_data or WebView.
+        // Cold-start VISIONOS fetches sw.js_data once without invoking WebView.
         await client.fetchAudioStreams(
           'dQw4w9WgXcQ',
           client: YoutubeApiClient.visionOs,
           requireWatchPage: false,
         );
+        expect(swCalls, 1);
+        expect(bridge.sessionContextCalls, 0);
+        expect(
+          postedBodies.last['context']?['client']?['visitorData'],
+          'vis_from_sw',
+        );
+
+        // Subsequent ANDROID and IOS calls reuse the cached visitorData.
         await client.fetchAudioStreams(
           'dQw4w9WgXcQ',
           client: YoutubeApiClient.android,
           requireWatchPage: false,
         );
-        expect(swCalls, 0);
-        expect(bridge.sessionContextCalls, 0);
-
-        // Non-tokenless client tries sw.js_data first and skips WebView on success.
         await client.fetchAudioStreams(
           'dQw4w9WgXcQ',
           client: YoutubeApiClient.ios,
@@ -1559,7 +1566,7 @@ void main() {
     );
 
     test(
-      'StreamClient.getManifest caps distinct-tag HEAD probes at 6 per retry attempt',
+      'StreamClient.getManifest caps distinct-tag HEAD probes at 6 and stops on 403',
       () async {
         final failingTags = <int>[139, 140, 141, 249, 250, 251, 256, 258];
         var headCalls = 0;
@@ -1605,8 +1612,193 @@ void main() {
           ),
           throwsA(isA<YoutubeExplodeException>()),
         );
-        // retry() runs 5 attempts when YoutubeExplodeException is thrown: 6 * 5 = 30.
-        expect(headCalls, 30);
+        // HTTP 403 carries retry cost 5, so retry() runs 1 attempt: 6 * 1 = 6.
+        expect(headCalls, 6);
+      },
+    );
+
+    test(
+      'StreamClient.getManifest(audioOnly: true) skips video-only itag=248 with zero HEAD probes',
+      () async {
+        var headCalls = 0;
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.method == 'HEAD') {
+            headCalls++;
+            return http.Response('', 200, request: request);
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 248,
+                      'mimeType': 'video/webm; codecs="vp9"',
+                      'bitrate': 2500000,
+                      'width': 1920,
+                      'height': 1080,
+                      'fps': 30,
+                      'qualityLabel': '1080p',
+                      'contentLength': '12000000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=248',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('', 404, request: request);
+        });
+
+        final explode = YoutubeExplode(httpClient: YoutubeHttpClient(mockHttp));
+        addTearDown(explode.close);
+
+        await expectLater(
+          explode.videos.streamsClient.getManifest(
+            'dQw4w9WgXcQ',
+            ytClients: const <YoutubeApiClient>[YoutubeApiClient.visionOs],
+            requireWatchPage: false,
+            audioOnly: true,
+          ),
+          throwsA(
+            isA<VideoUnavailableException>().having(
+              (VideoUnavailableException e) => e.message,
+              'message',
+              contains('playable audio streams'),
+            ),
+          ),
+        );
+        expect(headCalls, 0);
+      },
+    );
+
+    test(
+      'StreamClient.getManifest(isCancelled) aborts HEAD probe loop immediately',
+      () async {
+        var cancelled = false;
+        var headCalls = 0;
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.method == 'HEAD') {
+            headCalls++;
+            cancelled = true;
+            return http.Response('', 403, request: request);
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 251,
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 160000,
+                      'contentLength': '2048000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=251',
+                    },
+                    <String, dynamic>{
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 128000,
+                      'contentLength': '1536000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=140',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('', 404, request: request);
+        });
+
+        final explode = YoutubeExplode(httpClient: YoutubeHttpClient(mockHttp));
+        addTearDown(explode.close);
+
+        await expectLater(
+          explode.videos.streamsClient.getManifest(
+            'dQw4w9WgXcQ',
+            ytClients: const <YoutubeApiClient>[YoutubeApiClient.visionOs],
+            requireWatchPage: false,
+            audioOnly: true,
+            isCancelled: () => cancelled,
+          ),
+          throwsA(
+            isA<TransientFailureException>().having(
+              (TransientFailureException e) => e.message,
+              'message',
+              contains('cancelled'),
+            ),
+          ),
+        );
+        expect(headCalls, 1);
+      },
+    );
+
+    test(
+      'retry stops immediately on isCancelled and returned 403 with accurate log',
+      () async {
+        final messages = <String>[];
+        final prevLevel = pkg_logging.Logger.root.level;
+        pkg_logging.Logger.root.level = pkg_logging.Level.WARNING;
+        final sub = pkg_logging.Logger.root.onRecord.listen(
+          (pkg_logging.LogRecord record) => messages.add(record.message),
+        );
+        addTearDown(() async {
+          await sub.cancel();
+          pkg_logging.Logger.root.level = prevLevel;
+        });
+
+        var cancelledAttempts = 0;
+        await expectLater(
+          retry<void>(null, () {
+            cancelledAttempts++;
+          }, isCancelled: () => true),
+          throwsA(isA<TransientFailureException>()),
+        );
+        expect(cancelledAttempts, 0);
+
+        var forbiddenAttempts = 0;
+        await expectLater(
+          retry<void>(null, () {
+            forbiddenAttempts++;
+            throw YoutubeExplodeException(
+              'Video dQw4w9WgXcQ returned 403 (stream: 248)',
+            );
+          }),
+          throwsA(isA<YoutubeExplodeException>()),
+        );
+        expect(forbiddenAttempts, 1);
+        expect(
+          messages,
+          anyElement(contains('Stopping retries after exception')),
+        );
+        expect(
+          messages.where((String m) => m.contains('Retrying after exception')),
+          isEmpty,
+        );
+
+        messages.clear();
+        var fatalAttempts = 0;
+        await expectLater(
+          retry<void>(null, () {
+            fatalAttempts++;
+            throw FatalFailureException('Forbidden', 403);
+          }),
+          throwsA(isA<FatalFailureException>()),
+        );
+        expect(fatalAttempts, 1);
+        expect(
+          messages,
+          anyElement(contains('Stopping retries after exception')),
+        );
       },
     );
   });
@@ -1631,6 +1823,7 @@ void main() {
             'vid_excl',
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).thenAnswer((Invocation invocation) async {
           final client = invocation.namedArguments[#client] as YoutubeApiClient;
@@ -1697,6 +1890,7 @@ void main() {
             'vid_cancel',
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).thenAnswer((_) async {
           clientCalls++;
@@ -1822,6 +2016,7 @@ void main() {
             'retryVid001',
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).thenAnswer((_) async {
           transientCalls++;
@@ -1870,6 +2065,7 @@ void main() {
             'offlineVid1',
             client: any(named: 'client'),
             requireWatchPage: any(named: 'requireWatchPage'),
+            isCancelled: any(named: 'isCancelled'),
           ),
         ).thenAnswer((_) async {
           Error.throwWithStackTrace(
@@ -1904,6 +2100,325 @@ void main() {
           offlineWarnings.single.message,
           contains('topFrame=#0 dnsFrame (socket.dart:10)'),
         );
+      },
+    );
+  });
+  group('docs/fix2.md Phase 2 — visitorData, terminal skips & 0-URL diagnostics', () {
+    test(
+      'sw.js_data failure on tokenless client skips WebView and enters sw cooldown while non-tokenless still uses bridge',
+      () async {
+        var now = DateTime.utc(2026, 12, 25, 8, 0, 0);
+        var swCalls = 0;
+        final postedBodies = <Map<String, dynamic>>[];
+
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.url.path == '/sw.js_data') {
+            swCalls++;
+            return http.Response('error', 500, request: request);
+          }
+          if (request.url.path.contains('/youtubei/v1/player')) {
+            postedBodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                      'bitrate': 128000,
+                      'contentLength': '1024000',
+                      'url':
+                          'https://rr1.googlevideo.com/videoplayback?itag=140&clen=1024000',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          }
+          return http.Response('not found', 404, request: request);
+        });
+
+        final bridge = _CountingSessionBridge(
+          null,
+          sessionContext: const YouTubeSessionContext(
+            visitorData: 'vis_from_bridge',
+          ),
+        );
+        final client = YoutubeExplodeStreamClient(
+          httpClient: OrbituneYoutubeHttpClient(httpClient: mockHttp),
+          sessionBridge: bridge,
+          logger: AppLogger(debugPrinter: (_) {}),
+          clock: () => now,
+        );
+
+        // Tokenless VISIONOS hits sw.js_data once, fails, and does not invoke WebView.
+        await client.fetchAudioStreams(
+          'dQw4w9WgXcQ',
+          client: YoutubeApiClient.visionOs,
+          requireWatchPage: false,
+        );
+        expect(swCalls, 1);
+        expect(bridge.sessionContextCalls, 0);
+
+        // Subsequent ANDROID skips repeat sw.js_data within cooldown and still skips WebView.
+        now = now.add(const Duration(seconds: 30));
+        await client.fetchAudioStreams(
+          'dQw4w9WgXcQ',
+          client: YoutubeApiClient.android,
+          requireWatchPage: false,
+        );
+        expect(swCalls, 1);
+        expect(bridge.sessionContextCalls, 0);
+
+        // Non-tokenless IOS skips cooled-down sw.js_data and still resolves via WebView bridge.
+        await client.fetchAudioStreams(
+          'dQw4w9WgXcQ',
+          client: YoutubeApiClient.ios,
+          requireWatchPage: false,
+        );
+        expect(swCalls, 1);
+        expect(bridge.sessionContextCalls, 1);
+        expect(
+          postedBodies.last['context']?['client']?['visitorData'],
+          'vis_from_bridge',
+        );
+      },
+    );
+
+    test(
+      'terminal Direct InnerTube statuses and HTTP 403 skip youtube_explode_dart getManifest fallback',
+      () async {
+        final mockExplode = _MockYoutubeExplode();
+        final mockVideos = _MockVideoClient();
+        final mockStreams = _MockStreamClient();
+        when(() => mockExplode.videos).thenReturn(mockVideos);
+        when(() => mockVideos.streamsClient).thenReturn(mockStreams);
+
+        var responseMode = 'LOGIN_REQUIRED';
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.url.path == '/sw.js_data') {
+            return http.Response('[]', 200, request: request);
+          }
+          if (responseMode == 'HTTP_403') {
+            return http.Response('Forbidden', 403, request: request);
+          }
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'playabilityStatus': <String, dynamic>{
+                'status': responseMode,
+                'reason': 'Blocked for $responseMode',
+              },
+            }),
+            200,
+            request: request,
+          );
+        });
+
+        final logger = AppLogger(debugPrinter: (_) {});
+        final client = YoutubeExplodeStreamClient(
+          explode: mockExplode,
+          httpClient: OrbituneYoutubeHttpClient(httpClient: mockHttp),
+          logger: logger,
+        );
+
+        for (final mode in <String>[
+          'LOGIN_REQUIRED',
+          'UNPLAYABLE',
+          'ERROR',
+          'HTTP_403',
+        ]) {
+          responseMode = mode;
+          final result = await client.fetchAudioStreams(
+            'XBIfb8nOHiY',
+            client: YoutubeApiClient.visionOs,
+            requireWatchPage: false,
+          );
+          expect(result, isEmpty);
+        }
+
+        verifyNever(
+          () => mockStreams.getManifest(
+            any<dynamic>(),
+            ytClients: any(named: 'ytClients'),
+            requireWatchPage: any(named: 'requireWatchPage'),
+            audioOnly: any(named: 'audioOnly'),
+            isCancelled: any(named: 'isCancelled'),
+          ),
+        );
+        expect(
+          logger.exportText(),
+          contains('skipping youtube_explode_dart fallback'),
+        );
+      },
+    );
+
+    test(
+      'Direct InnerTube playabilityStatus=OK with 0 playable URLs logs summary counters',
+      () async {
+        final mockExplode = _MockYoutubeExplode();
+        final mockVideos = _MockVideoClient();
+        final mockStreams = _MockStreamClient();
+        when(() => mockExplode.videos).thenReturn(mockVideos);
+        when(() => mockVideos.streamsClient).thenReturn(mockStreams);
+        when(
+          () => mockStreams.getManifest(
+            any<dynamic>(),
+            ytClients: any(named: 'ytClients'),
+            requireWatchPage: any(named: 'requireWatchPage'),
+            audioOnly: any(named: 'audioOnly'),
+            isCancelled: any(named: 'isCancelled'),
+          ),
+        ).thenAnswer((_) async => StreamManifest(const <StreamInfo>[]));
+
+        final mockHttp = MockClient((http.Request request) async {
+          if (request.url.path == '/sw.js_data') {
+            return http.Response('[]', 200, request: request);
+          }
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'playabilityStatus': <String, dynamic>{'status': 'OK'},
+              'streamingData': <String, dynamic>{
+                'dashManifestUrl': 'https://manifest.example.com/dash',
+                'adaptiveFormats': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'itag': 248,
+                    'mimeType': 'video/webm; codecs="vp9"',
+                    'url': 'https://rr1.googlevideo.com/videoplayback?itag=248',
+                  },
+                  <String, dynamic>{
+                    'itag': 251,
+                    'mimeType': 'audio/webm; codecs="opus"',
+                    'signatureCipher': 's=abc&url=https://example.com',
+                  },
+                  <String, dynamic>{
+                    'itag': 140,
+                    'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                    'url':
+                        'https://rr1.googlevideo.com/videoplayback?itag=140&ump=1',
+                  },
+                  <String, dynamic>{
+                    'itag': 250,
+                    'mimeType': 'audio/webm; codecs="opus"',
+                    'url':
+                        'https://rr1.googlevideo.com/videoplayback?itag=250&sabr=1',
+                  },
+                ],
+                'formats': <Map<String, dynamic>>[
+                  <String, dynamic>{'itag': 18, 'mimeType': 'video/mp4'},
+                ],
+              },
+            }),
+            200,
+            request: request,
+          );
+        });
+
+        final logger = AppLogger(debugPrinter: (_) {});
+        final client = YoutubeExplodeStreamClient(
+          explode: mockExplode,
+          httpClient: OrbituneYoutubeHttpClient(httpClient: mockHttp),
+          logger: logger,
+        );
+
+        final res = await client.fetchAudioStreams(
+          'XBIfb8nOHiY',
+          client: YoutubeApiClient.android,
+          requireWatchPage: false,
+        );
+        expect(res, isEmpty);
+        final exported = logger.exportText();
+        expect(exported, contains('adaptiveTotal=4'));
+        expect(exported, contains('adaptiveAudio=3'));
+        expect(exported, contains('missingUrl=1'));
+        expect(exported, contains('cipherCount=1'));
+        expect(exported, contains('umpSkipped=1'));
+        expect(exported, contains('sabrSkipped=1'));
+        expect(exported, contains('hasHls=false'));
+        expect(exported, contains('hasDash=true'));
+        expect(exported, contains('muxedTotal=1'));
+      },
+    );
+
+    test(
+      'fetchAudioStreams honors pre-cancelled flag and forwards audioOnly: true and isCancelled to getManifest',
+      () async {
+        final mockExplode = _MockYoutubeExplode();
+        final mockVideos = _MockVideoClient();
+        final mockStreams = _MockStreamClient();
+        final mockAudio = _MockAudioOnlyStreamInfo();
+        when(() => mockExplode.videos).thenReturn(mockVideos);
+        when(() => mockVideos.streamsClient).thenReturn(mockStreams);
+        when(() => mockAudio.tag).thenReturn(251);
+        when(() => mockAudio.bitrate).thenReturn(const Bitrate(128000));
+        when(() => mockAudio.container).thenReturn(StreamContainer.webM);
+        when(() => mockAudio.audioCodec).thenReturn('opus');
+        when(
+          () => mockAudio.url,
+        ).thenReturn(Uri.parse('https://audio.example.com/forwarded.webm'));
+        when(() => mockAudio.size).thenReturn(const FileSize(1024000));
+
+        var metaCalls = 0;
+        final client = YoutubeExplodeStreamClient(
+          explode: mockExplode,
+          logger: AppLogger(debugPrinter: (_) {}),
+          videoMetadataFetcher: (_) async {
+            metaCalls++;
+            return (artist: 'Artist', durationMs: 180000);
+          },
+        );
+
+        // Pre-cancelled call skips getManifest and metadata lookup completely.
+        final preCancelled = await client.fetchAudioStreams(
+          'vid_forward',
+          client: YoutubeApiClient.visionOs,
+          requireWatchPage: false,
+          isCancelled: () => true,
+        );
+        expect(preCancelled, isEmpty);
+        expect(metaCalls, 0);
+        verifyNever(
+          () => mockStreams.getManifest(
+            any<dynamic>(),
+            ytClients: any(named: 'ytClients'),
+            requireWatchPage: any(named: 'requireWatchPage'),
+            audioOnly: any(named: 'audioOnly'),
+            isCancelled: any(named: 'isCancelled'),
+          ),
+        );
+
+        // Active call forwards audioOnly: true and live isCancelled callback.
+        var cancelled = false;
+        bool? seenBeforeCancel;
+        bool? seenAfterCancel;
+        when(
+          () => mockStreams.getManifest(
+            'vid_forward',
+            ytClients: any(named: 'ytClients'),
+            requireWatchPage: false,
+            audioOnly: true,
+            isCancelled: any(named: 'isCancelled'),
+          ),
+        ).thenAnswer((Invocation invocation) async {
+          final cb = invocation.namedArguments[#isCancelled] as bool Function();
+          seenBeforeCancel = cb();
+          cancelled = true;
+          seenAfterCancel = cb();
+          return StreamManifest(<StreamInfo>[mockAudio]);
+        });
+
+        final result = await client.fetchAudioStreams(
+          'vid_forward',
+          client: YoutubeApiClient.visionOs,
+          requireWatchPage: false,
+          isCancelled: () => cancelled,
+        );
+        expect(result, hasLength(1));
+        expect(seenBeforeCancel, isFalse);
+        expect(seenAfterCancel, isTrue);
+        expect(metaCalls, 0);
       },
     );
   });

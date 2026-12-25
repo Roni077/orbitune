@@ -104,6 +104,8 @@ final class DualAudioPlaybackEngine {
   String? _lastRecordedTrackId;
   String? _playCountQualifiedTrackId;
   final Set<int> _unresolvedGaplessIndices = <int>{};
+  final Map<int, _InFlightGaplessResolve> _resolvingGaplessIndices =
+      <int, _InFlightGaplessResolve>{};
   final List<_LoadedGaplessEntry> _loadedGaplessEntries =
       <_LoadedGaplessEntry>[];
   List<Track>? _unshuffledQueue;
@@ -124,6 +126,7 @@ final class DualAudioPlaybackEngine {
   static const int _maxBoundedRangeFallbackIds = 200;
   String? _milestoneTrackId;
   final Set<int> _loggedMilestonesSec = <int>{};
+  bool _allowMilestoneReset = false;
 
   AudioQualityPreference _audioQuality = AudioQualityPreference.high;
   StreamingNetworkMode _networkMode = StreamingNetworkMode.all;
@@ -226,6 +229,9 @@ final class DualAudioPlaybackEngine {
             queueIdx >= 0 &&
             queueIdx < state.queue.length &&
             queueIdx != state.currentIndex) {
+          _milestoneTrackId = state.queue[queueIdx].id;
+          _loggedMilestonesSec.clear();
+          _allowMilestoneReset = false;
           _emit(
             state.copyWith(currentIndex: queueIdx, position: Duration.zero),
           );
@@ -341,8 +347,10 @@ final class DualAudioPlaybackEngine {
     final safeIndex = initialIndex.clamp(0, tracks.length - 1);
     final generation = ++_loadGeneration;
     _unresolvedGaplessIndices.clear();
+    _resolvingGaplessIndices.clear();
     _manualQueueIds.clear();
     _reconnectAttemptsByTrackId.clear();
+    _allowMilestoneReset = false;
     _clearStandbyPreloadMarker();
 
     List<Track> effectiveTracks;
@@ -452,6 +460,7 @@ final class DualAudioPlaybackEngine {
       final loadedEntries = <_LoadedGaplessEntry>[];
       var playerInitialIndex = 0;
       _unresolvedGaplessIndices.clear();
+      _resolvingGaplessIndices.clear();
       _loadedGaplessEntries.clear();
       for (var i = 0; i < tracks.length; i++) {
         if (i == targetIndex) {
@@ -669,6 +678,42 @@ final class DualAudioPlaybackEngine {
   Future<Result<void>> _resolveAndInsertGaplessIndex(
     int index, {
     required int generation,
+    bool awaitInFlight = false,
+  }) async {
+    if (index < 0 || index >= state.queue.length) {
+      return const Result.success(null);
+    }
+    if (_playerIndexForQueueIndex(index) != null) {
+      _unresolvedGaplessIndices.remove(index);
+      return const Result.success(null);
+    }
+    final inFlight = _resolvingGaplessIndices[index];
+    if (inFlight != null) {
+      return awaitInFlight ? inFlight.future : const Result.success(null);
+    }
+    final token = Object();
+    final completer = Completer<Result<void>>();
+    _resolvingGaplessIndices[index] = (token: token, future: completer.future);
+    try {
+      final result = await _runResolveAndInsertGaplessIndex(
+        index,
+        generation: generation,
+      );
+      completer.complete(result);
+      return result;
+    } catch (error, stack) {
+      completer.completeError(error, stack);
+      rethrow;
+    } finally {
+      _resolvingGaplessIndices.removeWhere(
+        (_, _InFlightGaplessResolve entry) => identical(entry.token, token),
+      );
+    }
+  }
+
+  Future<Result<void>> _runResolveAndInsertGaplessIndex(
+    int index, {
+    required int generation,
   }) async {
     if (index < 0 || index >= state.queue.length) {
       return const Result.success(null);
@@ -706,7 +751,8 @@ final class DualAudioPlaybackEngine {
         if (_isDisposed ||
             generation != _loadGeneration ||
             !_usesSingleGaplessQueue ||
-            state.status == PlayerStatus.loading) {
+            (state.status == PlayerStatus.loading &&
+                currentIdx != state.currentIndex)) {
           return const Result.success(null);
         }
         final insertIdx = _findUnresolvedQueueIndex(
@@ -885,6 +931,7 @@ final class DualAudioPlaybackEngine {
         for (var qi = 0; qi < queue.length; qi++)
           if (!usedQueueIndices.contains(qi)) qi,
       ]);
+    _resolvingGaplessIndices.clear();
   }
 
   Future<void> _sortLoadedEntriesByQueueIndex() async {
@@ -937,50 +984,82 @@ final class DualAudioPlaybackEngine {
   }
 
   void _shiftUnresolvedOnInsert(int insertAt) {
-    if (_unresolvedGaplessIndices.isEmpty) {
-      return;
+    if (_unresolvedGaplessIndices.isNotEmpty) {
+      final shifted = <int>{
+        for (final idx in _unresolvedGaplessIndices)
+          idx >= insertAt ? idx + 1 : idx,
+      };
+      _unresolvedGaplessIndices
+        ..clear()
+        ..addAll(shifted);
     }
-    final shifted = <int>{
-      for (final idx in _unresolvedGaplessIndices)
-        idx >= insertAt ? idx + 1 : idx,
-    };
-    _unresolvedGaplessIndices
-      ..clear()
-      ..addAll(shifted);
+    if (_resolvingGaplessIndices.isNotEmpty) {
+      final shifted = <int, _InFlightGaplessResolve>{
+        for (final entry in _resolvingGaplessIndices.entries)
+          (entry.key >= insertAt ? entry.key + 1 : entry.key): entry.value,
+      };
+      _resolvingGaplessIndices
+        ..clear()
+        ..addAll(shifted);
+    }
   }
 
   void _shiftUnresolvedOnRemove(int removedAt) {
-    if (_unresolvedGaplessIndices.isEmpty) {
-      return;
+    if (_unresolvedGaplessIndices.isNotEmpty) {
+      final shifted = <int>{
+        for (final idx in _unresolvedGaplessIndices)
+          if (idx < removedAt) idx else if (idx > removedAt) idx - 1,
+      };
+      _unresolvedGaplessIndices
+        ..clear()
+        ..addAll(shifted);
     }
-    final shifted = <int>{
-      for (final idx in _unresolvedGaplessIndices)
-        if (idx < removedAt) idx else if (idx > removedAt) idx - 1,
-    };
-    _unresolvedGaplessIndices
-      ..clear()
-      ..addAll(shifted);
+    if (_resolvingGaplessIndices.isNotEmpty) {
+      final shifted = <int, _InFlightGaplessResolve>{
+        for (final entry in _resolvingGaplessIndices.entries)
+          if (entry.key < removedAt)
+            entry.key: entry.value
+          else if (entry.key > removedAt)
+            (entry.key - 1): entry.value,
+      };
+      _resolvingGaplessIndices
+        ..clear()
+        ..addAll(shifted);
+    }
   }
 
   void _shiftUnresolvedOnMove(int oldIndex, int newIndex) {
-    if (_unresolvedGaplessIndices.isEmpty || oldIndex == newIndex) {
+    if (oldIndex == newIndex) {
       return;
     }
-    final shifted = <int>{};
-    for (final idx in _unresolvedGaplessIndices) {
+    int remapIndex(int idx) {
       if (idx == oldIndex) {
-        shifted.add(newIndex);
+        return newIndex;
       } else if (oldIndex < idx && newIndex >= idx) {
-        shifted.add(idx - 1);
+        return idx - 1;
       } else if (oldIndex > idx && newIndex <= idx) {
-        shifted.add(idx + 1);
-      } else {
-        shifted.add(idx);
+        return idx + 1;
       }
+      return idx;
     }
-    _unresolvedGaplessIndices
-      ..clear()
-      ..addAll(shifted);
+
+    if (_unresolvedGaplessIndices.isNotEmpty) {
+      final shifted = <int>{
+        for (final idx in _unresolvedGaplessIndices) remapIndex(idx),
+      };
+      _unresolvedGaplessIndices
+        ..clear()
+        ..addAll(shifted);
+    }
+    if (_resolvingGaplessIndices.isNotEmpty) {
+      final shifted = <int, _InFlightGaplessResolve>{
+        for (final entry in _resolvingGaplessIndices.entries)
+          remapIndex(entry.key): entry.value,
+      };
+      _resolvingGaplessIndices
+        ..clear()
+        ..addAll(shifted);
+    }
   }
 
   void _clearStandbyPreloadMarker() {
@@ -1116,6 +1195,7 @@ final class DualAudioPlaybackEngine {
     if (_isCrossfading) {
       await _cancelCrossfade();
     }
+    _allowMilestoneReset = clamped <= const Duration(seconds: 1);
     await _activePlayer.seek(clamped);
     _emit(state.copyWith(position: clamped));
   }
@@ -1191,6 +1271,7 @@ final class DualAudioPlaybackEngine {
         final swapRes = await _resolveAndInsertGaplessIndex(
           index,
           generation: generation,
+          awaitInFlight: true,
         );
         if (generation != _loadGeneration) {
           return const Result.success(null);
@@ -1431,6 +1512,29 @@ final class DualAudioPlaybackEngine {
         for (var i = 0; i < newQueue.length; i++)
           if (!usedNewIndices.contains(i)) i,
       ]);
+    if (_resolvingGaplessIndices.isNotEmpty) {
+      final remapped = <int, _InFlightGaplessResolve>{};
+      final usedResolvingIndices = <int>{};
+      for (final entry in _resolvingGaplessIndices.entries) {
+        final oldIdx = entry.key;
+        if (oldIdx < 0 || oldIdx >= oldQueue.length) {
+          continue;
+        }
+        final trackId = oldQueue[oldIdx].id;
+        for (var i = 0; i < newQueue.length; i++) {
+          if (!usedResolvingIndices.contains(i) &&
+              !usedNewIndices.contains(i) &&
+              newQueue[i].id == trackId) {
+            remapped[i] = entry.value;
+            usedResolvingIndices.add(i);
+            break;
+          }
+        }
+      }
+      _resolvingGaplessIndices
+        ..clear()
+        ..addAll(remapped);
+    }
   }
 
   /// Sets repeat mode (`off`, `one`, `all`).
@@ -1678,10 +1782,14 @@ final class DualAudioPlaybackEngine {
     await _cancelCrossfade();
     _clearStandbyPreloadMarker();
     _unresolvedGaplessIndices.clear();
+    _resolvingGaplessIndices.clear();
     _loadedGaplessEntries.clear();
     _unshuffledQueue = null;
     _manualQueueIds.clear();
     _reconnectAttemptsByTrackId.clear();
+    _milestoneTrackId = null;
+    _loggedMilestonesSec.clear();
+    _allowMilestoneReset = false;
     await _primaryPlayer.stop();
     await _secondaryPlayer.stop();
     await _primaryPlayer.clearAudioSources();
@@ -1966,6 +2074,10 @@ final class DualAudioPlaybackEngine {
       );
     }
 
+    if (state.repeatMode == OrbituneRepeatMode.one) {
+      _allowMilestoneReset = true;
+    }
+
     if (_usesSingleGaplessQueue) {
       final nextIndex = _computeNextIndex(ignoreRepeatOne: false);
       if (nextIndex != null &&
@@ -2189,6 +2301,7 @@ final class DualAudioPlaybackEngine {
               _unresolvedGaplessIndices
                 ..clear()
                 ..addAll(rebuiltUnresolved);
+              _resolvingGaplessIndices.clear();
               _loadedGaplessEntries
                 ..clear()
                 ..addAll(rebuiltEntries);
@@ -2623,9 +2736,10 @@ final class DualAudioPlaybackEngine {
       _loggedMilestonesSec.clear();
     }
     if (!_isReconnecting &&
-        pos.inMilliseconds <= 1000 &&
-        _loggedMilestonesSec.length > 1) {
+        _allowMilestoneReset &&
+        pos.inMilliseconds <= 1000) {
       _loggedMilestonesSec.clear();
+      _allowMilestoneReset = false;
     }
     for (final sec in const <int>[0, 30, 60]) {
       if (pos.inSeconds >= sec && !_loggedMilestonesSec.contains(sec)) {
@@ -2677,6 +2791,8 @@ final class DualAudioPlaybackEngine {
     await _stateSubject.close();
   }
 }
+
+typedef _InFlightGaplessResolve = ({Object token, Future<Result<void>> future});
 
 final class _LoadedGaplessEntry {
   _LoadedGaplessEntry({
