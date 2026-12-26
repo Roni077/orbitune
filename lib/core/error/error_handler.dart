@@ -52,12 +52,13 @@ final class ErrorHandler {
       Object error,
       StackTrace stack,
     ) {
-      if (_isRecoverableAudioProxyTruncation(error)) {
-        logger.warning(
-          'AudioProxy',
-          'Stream proxy response truncated before expected contentLength '
-              '(handled by playback recovery): $error',
-        );
+      if (_isRecoverableAudioProxyError(error, stack)) {
+        final message = _isRecoverableAudioProxyTruncation(error)
+            ? 'Stream proxy response truncated before expected contentLength '
+                  '(handled by playback recovery): $error'
+            : 'Transient just_audio proxy error '
+                  '(handled by playback recovery): $error';
+        logger.warning('AudioProxy', message);
         return;
       }
       logger.error(
@@ -71,6 +72,19 @@ final class ErrorHandler {
         unawaited(hook());
       }
     });
+  }
+
+  static bool _isRecoverableAudioProxyError(Object error, StackTrace stack) {
+    if (_isRecoverableAudioProxyTruncation(error)) {
+      return true;
+    }
+    if (error is! SocketException && error is! HttpException) {
+      return false;
+    }
+    final trace = stack.toString();
+    return trace.contains('package:just_audio/just_audio.dart') &&
+        (trace.contains('_proxyHandlerForUri') ||
+            trace.contains('_ProxyHttpServer'));
   }
 
   static bool _isRecoverableAudioProxyTruncation(Object error) {

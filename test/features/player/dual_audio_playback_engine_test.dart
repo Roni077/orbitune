@@ -54,6 +54,13 @@ class FakeAudioEnginePlayer implements AudioEnginePlayer {
   bool shuffleEnabled = false;
   int setAudioSourcesCallCount = 0;
   bool throwOnSetSources = false;
+  Future<void> Function(
+    int callNumber,
+    List<AudioSource> sources,
+    int initialIndex,
+    Duration initialPosition,
+  )?
+  onSetAudioSources;
 
   bool? lastLoudnessEnabled;
   double? lastLoudnessGainDb;
@@ -154,6 +161,14 @@ class FakeAudioEnginePlayer implements AudioEnginePlayer {
     bool preload = true,
   }) async {
     setAudioSourcesCallCount++;
+    if (onSetAudioSources != null) {
+      await onSetAudioSources!(
+        setAudioSourcesCallCount,
+        sources,
+        initialIndex,
+        initialPosition,
+      );
+    }
     if (throwOnSetSources) {
       throw Exception('Simulated network drop');
     }
@@ -2455,6 +2470,292 @@ void main() {
               ),
           hasLength(1),
         );
+      },
+    );
+
+    test(
+      'ignores intermediate currentIndexStream emissions during gapless reconnect',
+      () async {
+        final logger = AppLogger(debugPrinter: (_) {});
+        final players = <FakeAudioEnginePlayer>[];
+        var observedSetSourcesDuringReconnect = false;
+
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.webm'),
+                codec: AudioCodec.ogg,
+                requiresBoundedRanges: false,
+                mimeType: 'audio/webm',
+                clientName: 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: logger),
+            logger: logger,
+          ),
+          logger: logger,
+          retryDelayBuilder: (_) => Duration.zero,
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        await engine.setQueue(const <Track>[
+          Track(
+            id: 'direct_0',
+            sourceType: TrackSourceType.directUrl,
+            title: 'Direct Zero',
+            artist: 'Artist A',
+            streamUri: 'https://example.com/direct_0.mp3',
+            durationMs: 200000,
+          ),
+          Track(
+            id: 'yt_1',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'YT One',
+            artist: 'Artist B',
+            externalId: 'yt_1',
+            durationMs: 370241,
+          ),
+        ], initialIndex: 1);
+        await engine.play();
+        await Future<void>.delayed(Duration.zero);
+
+        final active = players.first;
+        active.emitDuration(const Duration(milliseconds: 370241));
+        active.emitPosition(const Duration(seconds: 58));
+        await Future<void>.delayed(Duration.zero);
+
+        expect(engine.state.currentIndex, 1);
+        final milestonesBeforeReconnect = logger.entries
+            .map((LogEntry e) => e.message)
+            .where((String m) => m.contains('Playback milestone'))
+            .toList();
+        expect(
+          milestonesBeforeReconnect.any(
+            (String m) => m.contains('0s trackId=yt_1'),
+          ),
+          isTrue,
+        );
+        expect(
+          milestonesBeforeReconnect.any(
+            (String m) => m.contains('30s trackId=yt_1'),
+          ),
+          isTrue,
+        );
+
+        active.onSetAudioSources =
+            (
+              int callNumber,
+              List<AudioSource> sources,
+              int initialIndex,
+              Duration initialPosition,
+            ) async {
+              observedSetSourcesDuringReconnect = true;
+              // Simulate ExoPlayer transiently reporting slot 0 (direct_0) and
+              // old position while setAudioSources rebuilds the gapless queue.
+              active.emitCurrentIndex(0);
+              active.emitPosition(const Duration(milliseconds: 58273));
+            };
+
+        active.emitError(Exception('Source error'));
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+
+        expect(observedSetSourcesDuringReconnect, isTrue);
+        expect(engine.state.currentIndex, 1);
+        expect(engine.state.currentTrack?.id, 'yt_1');
+        expect(engine.state.isReconnecting, isFalse);
+
+        // Emit position post-reconnect and confirm yt_1 does not duplicate 0s/30s.
+        active.emitPosition(const Duration(milliseconds: 58273));
+        await Future<void>.delayed(Duration.zero);
+
+        final allMilestones = logger.entries
+            .map((LogEntry e) => e.message)
+            .where((String m) => m.contains('Playback milestone'))
+            .toList();
+        expect(
+          allMilestones.where((String m) => m.contains('trackId=direct_0')),
+          isEmpty,
+        );
+        expect(
+          allMilestones.where(
+            (String m) => m.contains('Playback milestone 0s trackId=yt_1'),
+          ),
+          hasLength(1),
+        );
+        expect(
+          allMilestones.where(
+            (String m) => m.contains('Playback milestone 30s trackId=yt_1'),
+          ),
+          hasLength(1),
+        );
+      },
+    );
+
+    test(
+      'rolls back gapless entries when setAudioSources throws during reconnect',
+      () async {
+        final logger = AppLogger(debugPrinter: (_) {});
+        final players = <FakeAudioEnginePlayer>[];
+
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.webm'),
+                codec: AudioCodec.ogg,
+                requiresBoundedRanges: false,
+                mimeType: 'audio/webm',
+                clientName: 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: logger),
+            logger: logger,
+          ),
+          logger: logger,
+          retryDelayBuilder: (_) => Duration.zero,
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        await engine.setQueue(const <Track>[
+          Track(
+            id: 'yt_0',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'YT Zero',
+            artist: 'Artist A',
+            externalId: 'yt_0',
+          ),
+          Track(
+            id: 'yt_1',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'YT One',
+            artist: 'Artist B',
+            externalId: 'yt_1',
+          ),
+        ], initialIndex: 0);
+        // Allow yt_1 to pre-resolve so _loadedGaplessEntries has [yt_0, yt_1].
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        final active = players.first;
+        expect(active.loadedSources, hasLength(2));
+
+        // Reconnect rebuilds only yt_0 (yt_1 is deferred to rebuiltUnresolved).
+        // Throwing inside setAudioSources must roll back _loadedGaplessEntries
+        // so slot 1 still maps to yt_1 after reconnect gives up.
+        active.throwOnSetSources = true;
+        active.emitError(Exception('Source error'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(engine.state.isReconnecting, isFalse);
+        expect(engine.state.currentIndex, 0);
+
+        active.emitCurrentIndex(1);
+        await Future<void>.delayed(Duration.zero);
+        expect(engine.state.currentIndex, 1);
+        expect(engine.state.currentTrack?.id, 'yt_1');
+      },
+    );
+
+    test(
+      'rolls back single-source loaded entry when setAudioSources throws during reconnect',
+      () async {
+        final logger = AppLogger(debugPrinter: (_) {});
+        final players = <FakeAudioEnginePlayer>[];
+
+        final engine = DualAudioPlaybackEngine(
+          streamResolver: _CallbackResolver((
+            Track track,
+            bool forceRefresh,
+          ) async {
+            return Result.success(
+              ResolvedTrackSource(
+                uri: Uri.parse('https://example.com/${track.id}.webm'),
+                codec: AudioCodec.ogg,
+                requiresBoundedRanges: false,
+                mimeType: 'audio/webm',
+                clientName: 'visionOs',
+              ),
+            );
+          }),
+          sourceBuilder: StreamingSourceBuilder(
+            cacheManager: StreamingCacheManager(logger: logger),
+            logger: logger,
+          ),
+          logger: logger,
+          retryDelayBuilder: (_) => Duration.zero,
+          playerFactory: (_) {
+            final p = FakeAudioEnginePlayer();
+            players.add(p);
+            return p;
+          },
+        );
+        addTearDown(engine.dispose);
+
+        await engine.applySettings(
+          crossfadeSeconds: 2,
+          gaplessPlayback: false,
+          audioQuality: AudioQualityPreference.high,
+          playbackSpeed: 1.0,
+          networkMode: StreamingNetworkMode.all,
+          bufferProfile: BufferProfile.balanced,
+          maxCacheSizeMb: 0,
+        );
+
+        await engine.setQueue(const <Track>[
+          Track(
+            id: 'yt_solo',
+            sourceType: TrackSourceType.youtubeMusic,
+            title: 'YT Solo',
+            artist: 'Artist A',
+            externalId: 'yt_solo',
+          ),
+        ], initialIndex: 0);
+        await engine.play();
+        await Future<void>.delayed(Duration.zero);
+
+        final active = players.first;
+        var reconnectCalls = 0;
+        active.onSetAudioSources =
+            (
+              int callNumber,
+              List<AudioSource> sources,
+              int initialIndex,
+              Duration initialPosition,
+            ) async {
+              reconnectCalls++;
+              if (reconnectCalls == 1) {
+                throw Exception(
+                  'Transient single-source setAudioSources failure',
+                );
+              }
+            };
+
+        active.emitError(Exception('Source error'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(reconnectCalls, 2);
+        expect(engine.state.isReconnecting, isFalse);
+        expect(engine.state.activeFailure, isNull);
+        expect(engine.state.currentTrack?.id, 'yt_solo');
       },
     );
   });

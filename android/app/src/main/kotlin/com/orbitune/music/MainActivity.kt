@@ -7,7 +7,9 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : AudioServiceActivity() {
     private var ytSessionChannel: YouTubeSessionChannel? = null
+    private var ytSessionMethodChannel: MethodChannel? = null
     private var debugLogChannel: DebugLogExportChannel? = null
+    private var debugLogMethodChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -28,24 +30,28 @@ class MainActivity : AudioServiceActivity() {
 
         val sessionChannel = YouTubeSessionChannel(applicationContext)
         ytSessionChannel = sessionChannel
-        MethodChannel(
+        ytSessionMethodChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.orbitune.music/yt_session",
-        ).setMethodCallHandler(sessionChannel)
+        ).also { it.setMethodCallHandler(sessionChannel) }
 
         val logChannel = DebugLogExportChannel(applicationContext)
         debugLogChannel = logChannel
-        MethodChannel(
+        debugLogMethodChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.orbitune.music/debug_log",
-        ).setMethodCallHandler(logChannel)
+        ).also { it.setMethodCallHandler(logChannel) }
     }
 
-    override fun onDestroy() {
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        ytSessionMethodChannel?.setMethodCallHandler(null)
+        ytSessionMethodChannel = null
         ytSessionChannel?.dispose()
         ytSessionChannel = null
+        debugLogMethodChannel?.setMethodCallHandler(null)
+        debugLogMethodChannel = null
         debugLogChannel?.dispose()
         debugLogChannel = null
-        super.onDestroy()
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 }

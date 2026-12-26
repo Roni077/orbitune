@@ -14,6 +14,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Exports redacted plain-text debug logs into `Download/Orbitune/` via
@@ -28,6 +29,9 @@ class DebugLogExportChannel(
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    @Volatile
+    private var disposed = false
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "saveToDownloads" -> handleSaveToDownloads(call, result)
@@ -38,6 +42,7 @@ class DebugLogExportChannel(
     }
 
     fun dispose() {
+        disposed = true
         executor.shutdown()
     }
 
@@ -45,6 +50,14 @@ class DebugLogExportChannel(
         call: MethodCall,
         result: MethodChannel.Result,
     ) {
+        if (disposed || executor.isShutdown) {
+            result.error(
+                "CHANNEL_DISPOSED",
+                "Debug log export channel is disposed.",
+                null,
+            )
+            return
+        }
         val rawName = call.argument<String>("fileName")
         val content = call.argument<String>("content")
         val existingUri = call.argument<String>("existingUri")?.trim()
@@ -55,29 +68,37 @@ class DebugLogExportChannel(
         val safeName = sanitizeFileName(rawName)
         val bytes = content.toByteArray(Charsets.UTF_8)
 
-        executor.execute {
-            try {
-                val payload = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    writeViaMediaStore(safeName, bytes, existingUri)
-                } else {
-                    writeLegacyDownloads(safeName, bytes, existingUri)
-                }
-                val message = "Saved debug log: ${payload["displayPath"]} (${bytes.size} bytes, inPlace=${payload["updatedInPlace"] == true})"
-                Log.d(TAG, message)
-                NativeLogBuffer.record(TAG, "DEBUG", message)
-                mainHandler.post { result.success(payload) }
-            } catch (error: Throwable) {
-                val message = "Failed to export debug log $safeName: ${error.message}"
-                Log.w(TAG, message, error)
-                NativeLogBuffer.record(TAG, "WARNING", message)
-                mainHandler.post {
-                    result.error(
-                        "LOG_EXPORT_ERROR",
-                        error.message ?: "Failed to save debug log to Downloads.",
-                        null,
-                    )
+        try {
+            executor.execute {
+                try {
+                    val payload = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        writeViaMediaStore(safeName, bytes, existingUri)
+                    } else {
+                        writeLegacyDownloads(safeName, bytes, existingUri)
+                    }
+                    val message = "Saved debug log: ${payload["displayPath"]} (${bytes.size} bytes, inPlace=${payload["updatedInPlace"] == true})"
+                    Log.d(TAG, message)
+                    NativeLogBuffer.record(TAG, "DEBUG", message)
+                    mainHandler.post { result.success(payload) }
+                } catch (error: Throwable) {
+                    val message = "Failed to export debug log $safeName: ${error.message}"
+                    Log.w(TAG, message, error)
+                    NativeLogBuffer.record(TAG, "WARNING", message)
+                    mainHandler.post {
+                        result.error(
+                            "LOG_EXPORT_ERROR",
+                            error.message ?: "Failed to save debug log to Downloads.",
+                            null,
+                        )
+                    }
                 }
             }
+        } catch (_: RejectedExecutionException) {
+            result.error(
+                "CHANNEL_DISPOSED",
+                "Debug log export executor is shut down.",
+                null,
+            )
         }
     }
 
@@ -85,39 +106,47 @@ class DebugLogExportChannel(
         call: MethodCall,
         result: MethodChannel.Result,
     ) {
+        if (disposed || executor.isShutdown) {
+            result.success(false)
+            return
+        }
         val rawUri = call.argument<String>("uri")?.trim().orEmpty()
         if (rawUri.isEmpty()) {
             result.success(false)
             return
         }
 
-        executor.execute {
-            val deleted = try {
-                val uri = Uri.parse(rawUri)
-                when (uri.scheme?.lowercase()) {
-                    "content" -> context.contentResolver.delete(uri, null, null) > 0
-                    "file" -> {
-                        val path = uri.path
-                        if (path.isNullOrEmpty()) {
-                            false
-                        } else {
-                            val candidate = File(path)
-                            if (isAllowedLegacyLogFile(candidate) && candidate.exists()) {
-                                candidate.delete()
-                            } else {
+        try {
+            executor.execute {
+                val deleted = try {
+                    val uri = Uri.parse(rawUri)
+                    when (uri.scheme?.lowercase()) {
+                        "content" -> context.contentResolver.delete(uri, null, null) > 0
+                        "file" -> {
+                            val path = uri.path
+                            if (path.isNullOrEmpty()) {
                                 false
+                            } else {
+                                val candidate = File(path)
+                                if (isAllowedLegacyLogFile(candidate) && candidate.exists()) {
+                                    candidate.delete()
+                                } else {
+                                    false
+                                }
                             }
                         }
+                        else -> false
                     }
-                    else -> false
+                } catch (error: Throwable) {
+                    val message = "Failed to delete exported log $rawUri: ${error.message}"
+                    Log.w(TAG, message, error)
+                    NativeLogBuffer.record(TAG, "WARNING", message)
+                    false
                 }
-            } catch (error: Throwable) {
-                val message = "Failed to delete exported log $rawUri: ${error.message}"
-                Log.w(TAG, message, error)
-                NativeLogBuffer.record(TAG, "WARNING", message)
-                false
+                mainHandler.post { result.success(deleted) }
             }
-            mainHandler.post { result.success(deleted) }
+        } catch (_: RejectedExecutionException) {
+            result.success(false)
         }
     }
 

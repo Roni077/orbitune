@@ -221,7 +221,10 @@ final class DualAudioPlaybackEngine {
 
     _playerSubs.add(
       player.currentIndexStream.listen((int? idx) {
-        if (!isActive() || idx == null || !_usesSingleGaplessQueue) {
+        if (!isActive() ||
+            idx == null ||
+            !_usesSingleGaplessQueue ||
+            _isReconnecting) {
           return;
         }
         final queueIdx = _queueIndexForPlayerIndex(idx);
@@ -2293,10 +2296,12 @@ final class DualAudioPlaybackEngine {
                   rebuiltUnresolved.add(i);
                 }
               }
-              duration = await _activePlayer.setAudioSources(
-                rebuiltSources,
-                initialIndex: playerInitialIndex,
-                initialPosition: targetPos,
+              final prevUnresolved = Set<int>.of(_unresolvedGaplessIndices);
+              final prevResolving = Map<int, _InFlightGaplessResolve>.of(
+                _resolvingGaplessIndices,
+              );
+              final prevLoaded = List<_LoadedGaplessEntry>.of(
+                _loadedGaplessEntries,
               );
               _unresolvedGaplessIndices
                 ..clear()
@@ -2305,6 +2310,24 @@ final class DualAudioPlaybackEngine {
               _loadedGaplessEntries
                 ..clear()
                 ..addAll(rebuiltEntries);
+              try {
+                duration = await _activePlayer.setAudioSources(
+                  rebuiltSources,
+                  initialIndex: playerInitialIndex,
+                  initialPosition: targetPos,
+                );
+              } catch (_) {
+                _unresolvedGaplessIndices
+                  ..clear()
+                  ..addAll(prevUnresolved);
+                _resolvingGaplessIndices
+                  ..clear()
+                  ..addAll(prevResolving);
+                _loadedGaplessEntries
+                  ..clear()
+                  ..addAll(prevLoaded);
+                rethrow;
+              }
               await _reconcileLoadedEntriesWithQueue();
               await _activePlayer.setLoopMode(_effectivePlayerLoopMode());
               if (_unresolvedGaplessIndices.isNotEmpty) {
@@ -2316,10 +2339,8 @@ final class DualAudioPlaybackEngine {
                 );
               }
             } else {
-              duration = await _activePlayer.setAudioSources(
-                <AudioSource>[source],
-                initialIndex: 0,
-                initialPosition: targetPos,
+              final prevLoaded = List<_LoadedGaplessEntry>.of(
+                _loadedGaplessEntries,
               );
               _loadedGaplessEntries
                 ..clear()
@@ -2333,6 +2354,18 @@ final class DualAudioPlaybackEngine {
                     source: source,
                   ),
                 );
+              try {
+                duration = await _activePlayer.setAudioSources(
+                  <AudioSource>[source],
+                  initialIndex: 0,
+                  initialPosition: targetPos,
+                );
+              } catch (_) {
+                _loadedGaplessEntries
+                  ..clear()
+                  ..addAll(prevLoaded);
+                rethrow;
+              }
             }
             _isReconnecting = false;
             _logger.info(

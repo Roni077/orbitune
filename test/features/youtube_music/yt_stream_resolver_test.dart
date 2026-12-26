@@ -10,15 +10,22 @@ import 'package:mocktail/mocktail.dart';
 import 'package:orbitune/core/error/app_failure.dart';
 import 'package:orbitune/core/logging/app_logger.dart';
 import 'package:orbitune/features/player/domain/track.dart';
+import 'package:orbitune/features/player/domain/track_stream_resolver.dart';
 import 'package:orbitune/features/settings/domain/app_settings.dart';
 import 'package:orbitune/features/youtube_music/data/yt_session_bridge.dart';
 import 'package:orbitune/features/youtube_music/data/yt_stream_resolver.dart';
+import 'package:orbitune/features/youtube_music/domain/youtube_music_repository.dart';
+import 'package:orbitune/features/youtube_music/domain/ytm_models.dart';
+import 'package:orbitune/features/youtube_music/presentation/youtube_music_providers.dart';
 // ignore: implementation_imports
 import 'package:youtube_explode_dart/src/retry.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 class _MockYtStreamManifestClient extends Mock
     implements YtStreamManifestClient {}
+
+class _MockYouTubeMusicRepository extends Mock
+    implements YouTubeMusicRepository {}
 
 class _MockYoutubeExplode extends Mock implements YoutubeExplode {}
 
@@ -2422,6 +2429,496 @@ void main() {
       },
     );
   });
+
+  group(
+    'docs/log2.md Phase 3 — Empty-URL skip, timeout fast-fail, WebView cooldown & refresh coalescing',
+    () {
+      test(
+        'empty-URL adaptive audio formats (cipherCount=0, no HLS/DASH/muxed) skip getManifest and return noAudioStream',
+        () async {
+          final mockExplode = _MockYoutubeExplode();
+          final mockVideos = _MockVideoClient();
+          final mockStreams = _MockStreamClient();
+          when(() => mockExplode.videos).thenReturn(mockVideos);
+          when(() => mockVideos.streamsClient).thenReturn(mockStreams);
+
+          final mockHttp = MockClient((http.Request request) async {
+            if (request.url.path == '/sw.js_data') {
+              return http.Response('[]', 200, request: request);
+            }
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'playabilityStatus': <String, dynamic>{'status': 'OK'},
+                'streamingData': <String, dynamic>{
+                  'adaptiveFormats': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'itag': 140,
+                      'mimeType': 'audio/mp4; codecs="mp4a.40.2"',
+                    },
+                    <String, dynamic>{
+                      'itag': 251,
+                      'mimeType': 'audio/webm; codecs="opus"',
+                    },
+                  ],
+                },
+              }),
+              200,
+              request: request,
+            );
+          });
+
+          final logger = AppLogger(debugPrinter: (_) {});
+          final client = YoutubeExplodeStreamClient(
+            explode: mockExplode,
+            httpClient: OrbituneYoutubeHttpClient(httpClient: mockHttp),
+            logger: logger,
+          );
+          final resolver = YtStreamResolver(
+            client: client,
+            logger: logger,
+            delay: (_) async {},
+            clientProfiles: <YtClientProfile>[
+              (
+                name: 'android',
+                client: YtStreamResolver.unrestrictedClient(
+                  YoutubeApiClient.android,
+                ),
+              ),
+            ],
+          );
+
+          final result = await resolver.resolvePlayableStream(
+            'faKGb41gRGc',
+            quality: AudioQualityPreference.high,
+          );
+
+          expect(result.isFailure, isTrue);
+          final failure = result.failureOrNull;
+          expect(failure, isA<StreamUnavailableFailure>());
+          expect(
+            (failure! as StreamUnavailableFailure).reason,
+            StreamFailureReason.noAudioStream,
+          );
+          verifyNever(
+            () => mockStreams.getManifest(
+              any<dynamic>(),
+              ytClients: any(named: 'ytClients'),
+              requireWatchPage: any(named: 'requireWatchPage'),
+              audioOnly: any(named: 'audioOnly'),
+              isCancelled: any(named: 'isCancelled'),
+            ),
+          );
+          final exported = logger.exportText();
+          expect(exported, contains('skipping youtube_explode_dart fallback'));
+          expect(exported, isNot(contains('VideoUnavailableException')));
+        },
+      );
+
+      test(
+        'Direct InnerTube TCP connect timeout skips getManifest, retry, remaining profiles, and WebView bridge',
+        () async {
+          final mockExplode = _MockYoutubeExplode();
+          final mockVideos = _MockVideoClient();
+          final mockStreams = _MockStreamClient();
+          when(() => mockExplode.videos).thenReturn(mockVideos);
+          when(() => mockVideos.streamsClient).thenReturn(mockStreams);
+
+          final bridge = _CountingSessionBridge(
+            YouTubeWebViewStream(
+              uri: Uri.parse('https://audio.example.com/bridge.webm'),
+              codec: AudioCodec.ogg,
+              mimeType: 'audio/webm',
+            ),
+          );
+          var playerPosts = 0;
+          final mockHttp = MockClient((http.Request request) async {
+            if (request.url.path == '/sw.js_data') {
+              return http.Response('[]', 200, request: request);
+            }
+            playerPosts++;
+            throw http.ClientException(
+              'SocketException: HTTP connection timed out after 0:00:06.000000, '
+              'host: www.youtube.com, port: 443',
+              request.url,
+            );
+          });
+
+          final logger = AppLogger(debugPrinter: (_) {});
+          final client = YoutubeExplodeStreamClient(
+            explode: mockExplode,
+            httpClient: OrbituneYoutubeHttpClient(httpClient: mockHttp),
+            sessionBridge: bridge,
+            logger: logger,
+          );
+          final resolver = YtStreamResolver(
+            client: client,
+            logger: logger,
+            sessionBridge: bridge,
+            delay: (_) async {},
+          );
+
+          final res = await resolver.resolvePlayableStream(
+            'faKGb41gRGc',
+            quality: AudioQualityPreference.high,
+          );
+
+          expect(res.isFailure, isTrue);
+          final failure = res.failureOrNull;
+          expect(failure, isA<NetworkFailure>());
+          expect((failure! as NetworkFailure).isOffline, isFalse);
+          expect(playerPosts, 1);
+          expect(bridge.resolveCalls, 0);
+          verifyNever(
+            () => mockStreams.getManifest(
+              any<dynamic>(),
+              ytClients: any(named: 'ytClients'),
+              requireWatchPage: any(named: 'requireWatchPage'),
+              audioOnly: any(named: 'audioOnly'),
+              isCancelled: any(named: 'isCancelled'),
+            ),
+          );
+        },
+      );
+
+      test(
+        'isConnectTimeoutError matches timeouts and excludes resets or generic errors',
+        () {
+          expect(
+            YtStreamResolver.isConnectTimeoutError(
+              TimeoutException('Timed out'),
+            ),
+            isTrue,
+          );
+          expect(
+            YtStreamResolver.isConnectTimeoutError(
+              http.ClientException('HTTP connection timed out after 0:00:06'),
+            ),
+            isTrue,
+          );
+          expect(
+            YtStreamResolver.isConnectTimeoutError(
+              const SocketException('Connection timed out'),
+            ),
+            isTrue,
+          );
+          expect(
+            YtStreamResolver.isConnectTimeoutError(
+              const SocketException(
+                'Connection reset',
+                osError: OSError('Connection reset by peer', 104),
+              ),
+            ),
+            isFalse,
+          );
+          expect(
+            YtStreamResolver.isConnectTimeoutError(
+              YoutubeExplodeException('HTTP 403'),
+            ),
+            isFalse,
+          );
+        },
+      );
+
+      test(
+        'WebView resolveEmbedStream deduplicates concurrent calls and enforces 2m cooldown reset by clearCache not invalidate',
+        () async {
+          var now = DateTime.utc(2026, 12, 26, 5, 0, 0);
+          final gate = Completer<YouTubeWebViewStream?>();
+          final bridge = _ControlledSessionBridge((String videoId) {
+            if (videoId == 'vid_dedup') {
+              return gate.future;
+            }
+            return Future<YouTubeWebViewStream?>.value(
+              YouTubeWebViewStream(
+                uri: Uri.parse('https://audio.example.com/recovered.webm'),
+                codec: AudioCodec.ogg,
+                mimeType: 'audio/webm',
+              ),
+            );
+          });
+          final streamClient = _MockYtStreamManifestClient();
+          when(
+            () => streamClient.fetchAudioStreams(
+              any(),
+              client: any(named: 'client'),
+              requireWatchPage: any(named: 'requireWatchPage'),
+              isCancelled: any(named: 'isCancelled'),
+            ),
+          ).thenAnswer((_) async => const <YtAudioCandidate>[]);
+
+          final resolver = YtStreamResolver(
+            client: streamClient,
+            logger: AppLogger(debugPrinter: (_) {}),
+            sessionBridge: bridge,
+            clock: () => now,
+            delay: (_) async {},
+            clientProfiles: <YtClientProfile>[
+              (
+                name: 'visionOs',
+                client: YtStreamResolver.unrestrictedClient(
+                  YoutubeApiClient.visionOs,
+                ),
+              ),
+            ],
+          );
+
+          // Two concurrent calls for the same videoId (different quality keys so
+          // they bypass _inFlight) share a single WebView bridge invocation.
+          final first = resolver.resolvePlayableStream(
+            'vid_dedup',
+            quality: AudioQualityPreference.high,
+          );
+          final second = resolver.resolvePlayableStream(
+            'vid_dedup',
+            quality: AudioQualityPreference.low,
+          );
+          await Future<void>.delayed(Duration.zero);
+          expect(bridge.resolveCalls, 1);
+
+          gate.complete(null);
+          expect((await first).isFailure, isTrue);
+          expect((await second).isFailure, isTrue);
+          expect(bridge.resolveCalls, 1);
+
+          // Within 2-minute cooldown, invalidate() does not clear it and even a
+          // different videoId skips the WebView stall.
+          resolver.invalidate('vid_dedup');
+          now = now.add(const Duration(seconds: 30));
+          final cooledDown = await resolver.resolvePlayableStream(
+            'vid_other',
+            quality: AudioQualityPreference.high,
+          );
+          expect(cooledDown.isFailure, isTrue);
+          expect(bridge.resolveCalls, 1);
+
+          // After cooldown expires (> 2 min), WebView bridge is invoked again.
+          now = now.add(const Duration(seconds: 91));
+          final recovered = await resolver.resolvePlayableStream(
+            'vid_other',
+            quality: AudioQualityPreference.high,
+          );
+          expect(recovered.isSuccess, isTrue);
+          expect(recovered.valueOrNull!.clientName, 'webViewEmbed');
+          expect(bridge.resolveCalls, 2);
+
+          // Verify clearCache() clears an active cooldown immediately.
+          var returnNull = true;
+          final clearBridge = _ControlledSessionBridge((_) async {
+            if (returnNull) return null;
+            return YouTubeWebViewStream(
+              uri: Uri.parse('https://audio.example.com/after_clear.webm'),
+              codec: AudioCodec.ogg,
+              mimeType: 'audio/webm',
+            );
+          });
+          final clearResolver = YtStreamResolver(
+            client: streamClient,
+            logger: AppLogger(debugPrinter: (_) {}),
+            sessionBridge: clearBridge,
+            clock: () => now,
+            delay: (_) async {},
+            clientProfiles: <YtClientProfile>[
+              (
+                name: 'visionOs',
+                client: YtStreamResolver.unrestrictedClient(
+                  YoutubeApiClient.visionOs,
+                ),
+              ),
+            ],
+          );
+          await clearResolver.resolvePlayableStream(
+            'vid_clear',
+            quality: AudioQualityPreference.high,
+          );
+          expect(clearBridge.resolveCalls, 1);
+          returnNull = false;
+          clearResolver.clearCache();
+          final afterClear = await clearResolver.resolvePlayableStream(
+            'vid_clear',
+            quality: AudioQualityPreference.high,
+          );
+          expect(afterClear.isSuccess, isTrue);
+          expect(clearBridge.resolveCalls, 2);
+        },
+      );
+
+      test(
+        'non-null MIME-incompatible WebView stream does not trigger bridge cooldown',
+        () async {
+          final now = DateTime.utc(2026, 12, 26, 5, 30, 0);
+          final bridge = _ControlledSessionBridge((_) async {
+            return YouTubeWebViewStream(
+              uri: Uri.parse('https://audio.example.com/bridge.m4a'),
+              codec: AudioCodec.aac,
+              mimeType: 'audio/mp4',
+            );
+          });
+          final streamClient = _MockYtStreamManifestClient();
+          when(
+            () => streamClient.fetchAudioStreams(
+              any(),
+              client: any(named: 'client'),
+              requireWatchPage: any(named: 'requireWatchPage'),
+              isCancelled: any(named: 'isCancelled'),
+            ),
+          ).thenAnswer((_) async => const <YtAudioCandidate>[]);
+
+          final resolver = YtStreamResolver(
+            client: streamClient,
+            logger: AppLogger(debugPrinter: (_) {}),
+            sessionBridge: bridge,
+            clock: () => now,
+            delay: (_) async {},
+            clientProfiles: <YtClientProfile>[
+              (
+                name: 'visionOs',
+                client: YtStreamResolver.unrestrictedClient(
+                  YoutubeApiClient.visionOs,
+                ),
+              ),
+            ],
+          );
+
+          final mismatched = await resolver.resolvePlayableStream(
+            'vid_mime',
+            quality: AudioQualityPreference.high,
+            preserveCodec: true,
+            preferredMimeType: 'audio/webm',
+            preferredCodec: AudioCodec.ogg,
+          );
+          expect(mismatched.isFailure, isTrue);
+          expect(bridge.resolveCalls, 1);
+
+          // Next non-preserved request still calls the bridge without cooldown.
+          final matched = await resolver.resolvePlayableStream(
+            'vid_mime',
+            quality: AudioQualityPreference.high,
+          );
+          expect(matched.isSuccess, isTrue);
+          expect(bridge.resolveCalls, 2);
+        },
+      );
+
+      test(
+        'createYouTubeStreamDelegate coalesces concurrent onRefreshStream calls per (videoId, failedClientName)',
+        () async {
+          final repo = _MockYouTubeMusicRepository();
+          final reported = <String>[];
+          var refreshCalls = 0;
+          final refreshGate = Completer<Result<YtmPlayableStream>>();
+
+          when(
+            () => repo.resolvePlayableStream(
+              'vid_coalesce',
+              quality: AudioQualityPreference.high,
+              forceRefresh: false,
+              preferredMimeType: any(named: 'preferredMimeType'),
+              preferredCodec: any(named: 'preferredCodec'),
+              preserveCodec: any(named: 'preserveCodec'),
+              excludeFailedClients: any(named: 'excludeFailedClients'),
+              isCancelled: any(named: 'isCancelled'),
+            ),
+          ).thenAnswer(
+            (_) async => Result.success(
+              YtmPlayableStream(
+                uri: Uri.parse('https://audio.example.com/initial.webm'),
+                codec: AudioCodec.ogg,
+                bitrateKbps: 160,
+                clientName: 'visionOs',
+                mimeType: 'audio/webm',
+                contentLength: 4096,
+              ),
+            ),
+          );
+
+          when(
+            () => repo.resolvePlayableStream(
+              'vid_coalesce',
+              quality: AudioQualityPreference.high,
+              forceRefresh: true,
+              preferredMimeType: 'audio/webm',
+              preferredCodec: AudioCodec.ogg,
+              preserveCodec: true,
+              excludeFailedClients: true,
+              isCancelled: any(named: 'isCancelled'),
+            ),
+          ).thenAnswer((_) {
+            refreshCalls++;
+            if (refreshCalls == 1) {
+              return refreshGate.future;
+            }
+            return Future<Result<YtmPlayableStream>>.value(
+              Result.success(
+                YtmPlayableStream(
+                  uri: Uri.parse('https://audio.example.com/refresh_2.webm'),
+                  codec: AudioCodec.ogg,
+                  bitrateKbps: 160,
+                  clientName: 'webViewEmbed',
+                  mimeType: 'audio/webm',
+                  contentLength: 4096,
+                ),
+              ),
+            );
+          });
+
+          final delegate = createYouTubeStreamDelegate(
+            repo,
+            onReportFailure:
+                (String trackId, {String? clientName, AudioCodec? codec}) {
+                  reported.add('$trackId:${clientName ?? ""}');
+                },
+          );
+          final initialRes = await delegate(
+            const Track(
+              id: 'vid_coalesce',
+              sourceType: TrackSourceType.youtubeMusic,
+              externalId: 'vid_coalesce',
+              title: 'Song',
+              artist: 'Artist',
+            ),
+            AudioQualityPreference.high,
+          );
+          final initial = (initialRes as Success<ResolvedTrackSource>).value;
+
+          final r1 = initial.onRefreshStream!(failedClientName: 'visionOs');
+          final r2 = initial.onRefreshStream!(failedClientName: 'visionOs');
+          await Future<void>.delayed(Duration.zero);
+
+          expect(refreshCalls, 1);
+          expect(reported, <String>['vid_coalesce:visionOs']);
+
+          refreshGate.complete(
+            Result.success(
+              YtmPlayableStream(
+                uri: Uri.parse('https://audio.example.com/refresh_1.webm'),
+                codec: AudioCodec.ogg,
+                bitrateKbps: 160,
+                clientName: 'tv',
+                mimeType: 'audio/webm',
+                contentLength: 4096,
+              ),
+            ),
+          );
+
+          final results = await Future.wait<ResolvedTrackSource?>(
+            <Future<ResolvedTrackSource?>>[r1, r2],
+          );
+          expect(results[0], isNotNull);
+          expect(identical(results[0], results[1]), isTrue);
+          expect(results[0]!.clientName, 'tv');
+
+          // A later call after completion starts a fresh refresh attempt.
+          final r3 = await initial.onRefreshStream!(
+            failedClientName: 'visionOs',
+          );
+          expect(r3, isNotNull);
+          expect(r3!.clientName, 'webViewEmbed');
+          expect(refreshCalls, 2);
+          expect(reported, hasLength(2));
+        },
+      );
+    },
+  );
 }
 
 final class _FakeSessionBridge implements YouTubeSessionBridge {
@@ -2455,5 +2952,21 @@ final class _CountingSessionBridge implements YouTubeSessionBridge {
   Future<YouTubeWebViewStream?> resolveEmbedStream(String videoId) async {
     resolveCalls++;
     return _stream;
+  }
+}
+
+final class _ControlledSessionBridge implements YouTubeSessionBridge {
+  _ControlledSessionBridge(this._onResolve);
+
+  final Future<YouTubeWebViewStream?> Function(String videoId) _onResolve;
+  int resolveCalls = 0;
+
+  @override
+  Future<YouTubeSessionContext?> getSessionContext() async => null;
+
+  @override
+  Future<YouTubeWebViewStream?> resolveEmbedStream(String videoId) {
+    resolveCalls++;
+    return _onResolve(videoId);
   }
 }

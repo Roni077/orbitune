@@ -70,6 +70,7 @@ YouTubeStreamResolverDelegate createYouTubeStreamDelegate(
   void Function(String trackId, {String? clientName, AudioCodec? codec})?
   onReportFailure,
 }) {
+  final inFlightRefreshes = <(String, String), Future<ResolvedTrackSource?>>{};
   return (
     Track track,
     AudioQualityPreference quality, {
@@ -100,37 +101,50 @@ YouTubeStreamResolverDelegate createYouTubeStreamDelegate(
           artist: stream.artist,
           durationMs: stream.durationMs,
           onRefreshStream: ({String? failedClientName}) async {
-            // Rotate clients without blacklisting the active codec so a
-            // mid-stream refresh never splices a different container.
-            onReportFailure?.call(
-              videoId,
-              clientName: failedClientName ?? stream.clientName,
-            );
-            final refreshed = await repository.resolvePlayableStream(
-              videoId,
-              quality: quality,
-              forceRefresh: true,
-              preferredMimeType: stream.mimeType,
-              preferredCodec: stream.codec,
-              preserveCodec: true,
-              excludeFailedClients: true,
-            );
-            return refreshed.fold(
-              onSuccess: (YtmPlayableStream next) => ResolvedTrackSource(
-                uri: next.uri,
-                codec: next.codec,
-                headers: next.headers,
-                isLiveStream: next.isHls,
-                isCacheable: false,
-                requiresBoundedRanges: !next.isHls,
-                contentLength: next.contentLength,
-                mimeType: next.mimeType,
-                clientName: next.clientName,
-                artist: next.artist,
-                durationMs: next.durationMs,
-              ),
-              onFailure: (_) => null,
-            );
+            final effectiveFailedClient = failedClientName ?? stream.clientName;
+            final refreshKey = (videoId, effectiveFailedClient);
+            final existing = inFlightRefreshes[refreshKey];
+            if (existing != null) {
+              return existing;
+            }
+            final future = () async {
+              // Rotate clients without blacklisting the active codec so a
+              // mid-stream refresh never splices a different container.
+              onReportFailure?.call(videoId, clientName: effectiveFailedClient);
+              final refreshed = await repository.resolvePlayableStream(
+                videoId,
+                quality: quality,
+                forceRefresh: true,
+                preferredMimeType: stream.mimeType,
+                preferredCodec: stream.codec,
+                preserveCodec: true,
+                excludeFailedClients: true,
+              );
+              return refreshed.fold(
+                onSuccess: (YtmPlayableStream next) => ResolvedTrackSource(
+                  uri: next.uri,
+                  codec: next.codec,
+                  headers: next.headers,
+                  isLiveStream: next.isHls,
+                  isCacheable: false,
+                  requiresBoundedRanges: !next.isHls,
+                  contentLength: next.contentLength,
+                  mimeType: next.mimeType,
+                  clientName: next.clientName,
+                  artist: next.artist,
+                  durationMs: next.durationMs,
+                ),
+                onFailure: (_) => null,
+              );
+            }();
+            inFlightRefreshes[refreshKey] = future;
+            try {
+              return await future;
+            } finally {
+              if (identical(inFlightRefreshes[refreshKey], future)) {
+                inFlightRefreshes.remove(refreshKey);
+              }
+            }
           },
         ),
       ),

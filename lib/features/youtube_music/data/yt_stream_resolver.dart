@@ -1012,12 +1012,43 @@ final class YoutubeExplodeStreamClient implements YtStreamManifestClient {
             'umpSkipped=$umpSkipped sabrSkipped=$sabrSkipped '
             'hasHls=$hasHls hasDash=$hasDash muxedTotal=$muxedTotal',
       );
+      if (adaptiveAudio > 0 &&
+          missingUrl == adaptiveAudio &&
+          cipherCount == 0 &&
+          !hasHls &&
+          !hasDash &&
+          muxedTotal == 0) {
+        _logger?.debug(
+          'YtStreamResolver',
+          'Direct InnerTube returned only empty audio formats for $videoId '
+              'client=$clientName clientId=${clientId ?? "<omitted>"} '
+              'elapsedMs=${stopwatch.elapsedMilliseconds} '
+              'adaptiveTotal=$adaptiveTotal adaptiveAudio=$adaptiveAudio '
+              'missingUrl=$missingUrl',
+        );
+        return (
+          candidates: const <YtAudioCandidate>[],
+          terminalFailure: const StreamUnavailableFailure(
+            'Client returned audio formats without playable URLs or ciphers.',
+            reason: StreamFailureReason.noAudioStream,
+          ),
+        );
+      }
       return (candidates: const <YtAudioCandidate>[], terminalFailure: null);
     } catch (error, stack) {
       if (YtStreamResolver.isOfflineOrDnsError(error)) {
         _logger?.warning(
           'YtStreamResolver',
           'Direct InnerTube offline/DNS failure for $videoId '
+              'client=$baseClientName clientId=${baseClientId ?? "<omitted>"} '
+              'elapsedMs=${stopwatch.elapsedMilliseconds}: $error',
+        );
+        rethrow;
+      }
+      if (YtStreamResolver.isConnectTimeoutError(error)) {
+        _logger?.warning(
+          'YtStreamResolver',
+          'Direct InnerTube connect timeout for $videoId '
               'client=$baseClientName clientId=${baseClientId ?? "<omitted>"} '
               'elapsedMs=${stopwatch.elapsedMilliseconds}: $error',
         );
@@ -1165,6 +1196,7 @@ final class YtStreamResolver {
     DateTime Function()? clock,
     Future<void> Function(Duration)? delay,
     List<YtClientProfile>? clientProfiles,
+    this.embedBridgeCooldown = const Duration(minutes: 2),
   }) : _clock = clock ?? DateTime.now,
        _delay = delay ?? Future<void>.delayed,
        _profiles =
@@ -1317,6 +1349,14 @@ final class YtStreamResolver {
   final DateTime Function() _clock;
   final Future<void> Function(Duration) _delay;
   final List<YtClientProfile> _profiles;
+
+  /// Negative-cache window applied when `resolveEmbedStream` returns `null`
+  /// or throws.
+  final Duration embedBridgeCooldown;
+
+  DateTime? _embedBridgeCooldownUntil;
+  final Map<String, Future<YtmPlayableStream?>> _inFlightEmbedBridge =
+      <String, Future<YtmPlayableStream?>>{};
 
   final Map<String, YtmPlayableStream> _streamCache =
       <String, YtmPlayableStream>{};
@@ -1604,11 +1644,16 @@ final class YtStreamResolver {
           return Result.success(value);
         case FailureResult<YtmPlayableStream>(:final failure):
           lastFailure = failure;
-          if (failure is NetworkFailure && failure.isOffline) {
+          if (failure is NetworkFailure &&
+              (failure.isOffline ||
+                  (failure.cause != null &&
+                      isConnectTimeoutError(failure.cause!)))) {
             _logger.warning(
               'YtStreamResolver',
-              'Offline/DNS failure on client=${profile.name} for $trimmedId; '
-                  'fast-failing without cycling remaining clients or WebView bridge.',
+              '${failure.isOffline ? "Offline/DNS" : "Connect timeout"} '
+                  'failure on client=${profile.name} for $trimmedId; '
+                  'fast-failing without cycling remaining clients or WebView '
+                  'bridge.',
             );
             return Result.failure(failure);
           }
@@ -1678,6 +1723,38 @@ final class YtStreamResolver {
   Future<YtmPlayableStream?> _tryResolveViaBridge(String videoId) async {
     final bridge = _sessionBridge;
     if (bridge == null) return null;
+    final existing = _inFlightEmbedBridge[videoId];
+    if (existing != null) {
+      _logger.debug(
+        'YtStreamResolver',
+        'Joining in-flight WebView session bridge call for $videoId.',
+      );
+      return existing;
+    }
+    final cooldownUntil = _embedBridgeCooldownUntil;
+    if (cooldownUntil != null && _clock().isBefore(cooldownUntil)) {
+      _logger.debug(
+        'YtStreamResolver',
+        'WebView session bridge skipped for $videoId (cooldown until '
+            '${cooldownUntil.toUtc().toIso8601String()}).',
+      );
+      return null;
+    }
+    final future = _invokeResolveViaBridge(bridge, videoId);
+    _inFlightEmbedBridge[videoId] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightEmbedBridge[videoId], future)) {
+        _inFlightEmbedBridge.remove(videoId);
+      }
+    }
+  }
+
+  Future<YtmPlayableStream?> _invokeResolveViaBridge(
+    YouTubeSessionBridge bridge,
+    String videoId,
+  ) async {
     try {
       _logger.debug(
         'YtStreamResolver',
@@ -1685,12 +1762,15 @@ final class YtStreamResolver {
       );
       final resolved = await bridge.resolveEmbedStream(videoId);
       if (resolved == null) {
+        _embedBridgeCooldownUntil = _clock().add(embedBridgeCooldown);
         _logger.debug(
           'YtStreamResolver',
-          'WebView session bridge returned null for $videoId.',
+          'WebView session bridge returned null for $videoId; entering '
+              'cooldown for ${embedBridgeCooldown.inSeconds}s.',
         );
         return null;
       }
+      _embedBridgeCooldownUntil = null;
       final expiresAtMs = _parseExpiresAtEpochMs(resolved.uri);
       return YtmPlayableStream(
         uri: resolved.uri,
@@ -1709,9 +1789,11 @@ final class YtStreamResolver {
         mimeType: resolved.mimeType,
       );
     } catch (error, stack) {
+      _embedBridgeCooldownUntil = _clock().add(embedBridgeCooldown);
       _logger.warning(
         'YtStreamResolver',
-        'WebView session bridge threw for $videoId: $error',
+        'WebView session bridge threw for $videoId (entering cooldown for '
+            '${embedBridgeCooldown.inSeconds}s): $error',
         error: error,
         stackTrace: stack,
       );
@@ -1739,6 +1821,7 @@ final class YtStreamResolver {
     _streamCache.clear();
     _failedClientsByVideo.clear();
     _failedCodecsByVideo.clear();
+    _embedBridgeCooldownUntil = null;
   }
 
   /// Disposes the underlying stream manifest client.
@@ -1813,6 +1896,7 @@ final class YtStreamResolver {
         );
       } catch (error, stack) {
         final isOffline = isOfflineOrDnsError(error);
+        final isConnectTimeout = isConnectTimeoutError(error);
         final mapped = isOffline
             ? NetworkFailure(
                 'Network is unreachable while resolving audio stream.',
@@ -1822,6 +1906,7 @@ final class YtStreamResolver {
             : mapExtractionError(error);
         final isTransient =
             !isOffline &&
+            !isConnectTimeout &&
             (mapped is NetworkFailure ||
                 error is TransientFailureException ||
                 error is RequestLimitExceededException);
@@ -1972,6 +2057,20 @@ final class YtStreamResolver {
         text.contains('no address associated with hostname') ||
         text.contains('errno = 7') ||
         text.contains('errno = 101');
+  }
+
+  /// Returns `true` when [error] represents a TCP connect or request timeout
+  /// contacting the streaming host.
+  static bool isConnectTimeoutError(Object error) {
+    if (error is TimeoutException) {
+      return true;
+    }
+    if (error is SocketException || error is http.ClientException) {
+      final text = error.toString().toLowerCase();
+      return text.contains('connection timed out') ||
+          text.contains('timed out');
+    }
+    return false;
   }
 
   /// Maps raw extraction, HTTP, and parser exceptions into Orbitune's sealed
